@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/whexy/whexy-cpa-store/compare/zed-v0.2.0...zed-v0.2.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **zed:** prompt for sign-in when Zed rejects the saved login
+
 ## [0.2.0](https://github.com/whexy/whexy-cpa-store/compare/zed-v0.1.1...zed-v0.2.0) (2026-11-26)
 
 
