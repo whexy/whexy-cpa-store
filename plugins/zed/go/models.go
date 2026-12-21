@@ -58,15 +58,7 @@ func catalogFor(ctx context.Context, h host.Doer, cfg settings, cred credential,
 	}
 	models, errFetch := fetchModels(ctx, h, cfg, cred)
 	if errFetch != nil {
-		var failure *zedFailure
-		if errors.As(errFetch, &failure) && failure.Status == http.StatusUnauthorized {
-			// The JWT may have been revoked; retry once with a fresh one.
-			llmTokens.drop(key)
-			models, errFetch = fetchModels(ctx, h, cfg, cred)
-		}
-		if errFetch != nil {
-			return nil, errFetch
-		}
+		return nil, errFetch
 	}
 	modelsByAuth.put(key, models)
 	return models, nil

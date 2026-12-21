@@ -8,6 +8,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"github.com/tidwall/gjson"
+	"github.com/whexy/whexy-cpa-store/pluginkit/host"
 )
 
 func fakeJWTExpiring(t *testing.T, lifetime time.Duration) string {
@@ -287,5 +288,37 @@ func TestSplitModelSuffix(t *testing.T) {
 	model, suffix = splitModelSuffix("zed/gpt-6-luna")
 	if model != "zed/gpt-6-luna" || suffix != "" {
 		t.Fatalf("split = %q %q", model, suffix)
+	}
+}
+
+func TestCatalogRetriesOnlyGatewayUnauthorized(t *testing.T) {
+	for _, rejected := range []string{"/client/users/me", "/client/llm_tokens", "/models"} {
+		t.Run(rejected, func(t *testing.T) {
+			fake := installHost(t)
+			var calls []string
+			fake.HandleHTTP(func(req pluginapi.HTTPRequest) (pluginapi.HTTPResponse, error) {
+				path := strings.TrimPrefix(req.URL, defaultBaseURL)
+				calls = append(calls, path)
+				if path == rejected && len(calls) <= 2 {
+					return pluginapi.HTTPResponse{StatusCode: http.StatusUnauthorized}, nil
+				}
+				if path == "/client/llm_tokens" {
+					return pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"token":"fresh"}`)}, nil
+				}
+				return pluginapi.HTTPResponse{StatusCode: 200, Body: []byte(`{"models":[{"id":"test","provider":"anthropic"}]}`)}, nil
+			})
+			cred := newCredential("1", "login", "system", "org", "", "")
+			if rejected == "/client/users/me" {
+				cred.OrganizationID = ""
+			}
+			models, err := catalogFor(t.Context(), host.Detached(), defaultSettings(), cred, false)
+			if rejected == "/models" {
+				if err != nil || len(models) != 1 || strings.Join(calls, ",") != "/client/llm_tokens,/models,/client/llm_tokens,/models" {
+					t.Fatalf("gateway retry: calls %v, models %v, error %v", calls, models, err)
+				}
+			} else if len(calls) != 1 || err == nil || !strings.Contains(err.Error(), "Sign in again") {
+				t.Fatalf("account rejection: calls %v, error %v", calls, err)
+			}
+		})
 	}
 }

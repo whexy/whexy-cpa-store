@@ -86,9 +86,8 @@ func installLiveHost(t *testing.T) *hosttest.Fake {
 	return fake
 }
 
-func TestLiveZedCatalog(t *testing.T) {
-	installLiveHost(t)
-	useSettings(t, defaultSettings())
+func liveCatalog(t *testing.T) ([]byte, []zedModel) {
+	t.Helper()
 	storage := liveAuth(t)
 	cred, errCred := resolveCredential(storage, nil, nil)
 	if errCred != nil {
@@ -101,25 +100,37 @@ func TestLiveZedCatalog(t *testing.T) {
 	if len(models) == 0 {
 		t.Fatal("no models returned")
 	}
-	seen := false
+	return storage, models
+}
+
+func liveAuthForModel(t *testing.T, id string) []byte {
+	t.Helper()
+	storage, models := liveCatalog(t)
+	for _, model := range models {
+		if model.ID == id && !model.IsDisabled {
+			return storage
+		}
+	}
+	t.Skipf("Zed does not offer %s to this account", id)
+	return nil
+}
+
+func TestLiveZedCatalog(t *testing.T) {
+	installLiveHost(t)
+	useSettings(t, defaultSettings())
+	_, models := liveCatalog(t)
 	for _, model := range models {
 		if model.nativeProtocol() == "" {
 			t.Errorf("model %s has no protocol", model.ID)
 		}
-		if model.ID == "claude-sonnet-5-5" {
-			seen = true
-		}
+		t.Log(model.ID)
 	}
-	if !seen {
-		t.Errorf("expected claude-sonnet-5-5 in %d models", len(models))
-	}
-	t.Logf("%d models", len(models))
 }
 
 func TestLiveZedClaudeCompletion(t *testing.T) {
 	installLiveHost(t)
 	useSettings(t, defaultSettings())
-	storage := liveAuth(t)
+	storage := liveAuthForModel(t, "claude-sonnet-5-5")
 	payload := mustJSON(t, map[string]any{
 		"model":      "claude-sonnet-5-5",
 		"max_tokens": 32,
@@ -145,7 +156,7 @@ func TestLiveZedClaudeCompletion(t *testing.T) {
 func TestLiveZedResponsesCompletion(t *testing.T) {
 	installLiveHost(t)
 	useSettings(t, defaultSettings())
-	storage := liveAuth(t)
+	storage := liveAuthForModel(t, "gpt-6-luna")
 	payload := mustJSON(t, map[string]any{
 		"model":             "gpt-6-luna",
 		"max_output_tokens": 32,
@@ -173,7 +184,7 @@ func TestLiveZedResponsesCompletion(t *testing.T) {
 func TestLiveZedChatToGemini(t *testing.T) {
 	installLiveHost(t)
 	useSettings(t, defaultSettings())
-	storage := liveAuth(t)
+	storage := liveAuthForModel(t, "gemini-4-argon")
 	payload := mustJSON(t, map[string]any{
 		"model":      "gemini-4-argon",
 		"max_tokens": 32,
@@ -278,7 +289,7 @@ func (s *liveStreamHost) output() string {
 func TestLiveZedClaudeStream(t *testing.T) {
 	stream := installLiveStreamHost(t)
 	useSettings(t, defaultSettings())
-	storage := liveAuth(t)
+	storage := liveAuthForModel(t, "claude-sonnet-5-5")
 	payload := mustJSON(t, map[string]any{
 		"model":      "claude-sonnet-5-5",
 		"max_tokens": 32,
@@ -323,7 +334,7 @@ func TestLiveZedClaudeStream(t *testing.T) {
 func TestLiveZedResponsesStream(t *testing.T) {
 	stream := installLiveStreamHost(t)
 	useSettings(t, defaultSettings())
-	storage := liveAuth(t)
+	storage := liveAuthForModel(t, "gpt-6-luna")
 	payload := mustJSON(t, map[string]any{
 		"model":             "gpt-6-luna",
 		"max_output_tokens": 32,
@@ -367,7 +378,7 @@ func TestLiveZedResponsesStream(t *testing.T) {
 func TestLiveZedClaudeFromChatStream(t *testing.T) {
 	stream := installLiveStreamHost(t)
 	useSettings(t, defaultSettings())
-	storage := liveAuth(t)
+	storage := liveAuthForModel(t, "claude-sonnet-5-5")
 	payload := mustJSON(t, map[string]any{
 		"model":      "claude-sonnet-5-5",
 		"max_tokens": 32,
@@ -404,7 +415,7 @@ func TestLiveZedClaudeFromChatStream(t *testing.T) {
 func TestLiveZedChatToGPT(t *testing.T) {
 	installLiveHost(t)
 	useSettings(t, defaultSettings())
-	storage := liveAuth(t)
+	storage := liveAuthForModel(t, "gpt-6-luna")
 	payload := mustJSON(t, map[string]any{
 		"model":      "gpt-6-luna",
 		"max_tokens": 32,
@@ -428,7 +439,7 @@ func TestLiveZedChatToGPT(t *testing.T) {
 func TestLiveZedClaudeToGPTStream(t *testing.T) {
 	stream := installLiveStreamHost(t)
 	useSettings(t, defaultSettings())
-	storage := liveAuth(t)
+	storage := liveAuthForModel(t, "gpt-6-luna")
 	payload := mustJSON(t, map[string]any{
 		"model":      "gpt-6-luna",
 		"max_tokens": 32,
@@ -470,7 +481,7 @@ func TestLiveZedClaudeToGPTStream(t *testing.T) {
 func TestLiveZedGeminiToClaudeStream(t *testing.T) {
 	stream := installLiveStreamHost(t)
 	useSettings(t, defaultSettings())
-	storage := liveAuth(t)
+	storage := liveAuthForModel(t, "gemini-3-flash")
 	payload := mustJSON(t, map[string]any{
 		"model":      "gemini-3-flash",
 		"max_tokens": 32,

@@ -216,7 +216,7 @@ func fetchAccountInfo(ctx context.Context, h host.Doer, cfg settings, cred crede
 		return accountInfo{}, errDo
 	}
 	if resp.StatusCode != http.StatusOK {
-		return accountInfo{}, failureFrom(resp, "read the Zed account")
+		return accountInfo{}, accountFailure(resp, "read the Zed account")
 	}
 	root := gjson.ParseBytes(resp.Body)
 	info := accountInfo{
@@ -316,7 +316,7 @@ func llmToken(ctx context.Context, h host.Doer, cfg settings, cred credential) (
 		return "", errDo
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", failureFrom(resp, "mint a Zed LLM token")
+		return "", accountFailure(resp, "mint a Zed LLM token")
 	}
 	token := gjson.GetBytes(resp.Body, "token").String()
 	if token == "" {
@@ -399,17 +399,25 @@ func (m zedModel) nativeProtocol() string {
 
 // fetchModels reads the account's plan-filtered catalog.
 func fetchModels(ctx context.Context, h host.Doer, cfg settings, cred credential) ([]zedModel, error) {
-	token, errToken := llmToken(ctx, h, cfg, cred)
-	if errToken != nil {
-		return nil, errToken
-	}
-	resp, errDo := h.Do(ctx, hostRequest(http.MethodGet, cfg.BaseURL+"/models", llmHeaders(cfg, token, false), nil))
-	if errDo != nil {
-		return nil, errDo
-	}
-	if resp.StatusCode == http.StatusUnauthorized {
+	var resp pluginapi.HTTPResponse
+	for attempt := 0; ; attempt++ {
+		token, errToken := llmToken(ctx, h, cfg, cred)
+		if errToken != nil {
+			return nil, errToken
+		}
+		var errDo error
+		resp, errDo = h.Do(ctx, hostRequest(http.MethodGet, cfg.BaseURL+"/models", llmHeaders(cfg, token, false), nil))
+		if errDo != nil {
+			return nil, errDo
+		}
+		if resp.StatusCode != http.StatusUnauthorized {
+			break
+		}
+		// Only the gateway uses a replaceable JWT. A rejected account login requires sign-in.
 		llmTokens.drop(llmTokens.key(cred))
-		return nil, failureFrom(resp, "list Zed models")
+		if attempt > 0 {
+			return nil, failureFrom(resp, "list Zed models")
+		}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, failureFrom(resp, "list Zed models")
@@ -474,6 +482,14 @@ type zedFailure struct {
 }
 
 func (e *zedFailure) Error() string { return e.Message }
+
+func accountFailure(resp pluginapi.HTTPResponse, action string) *zedFailure {
+	failure := failureFrom(resp, action)
+	if resp.StatusCode == http.StatusUnauthorized {
+		failure.Message = action + ": Zed rejected the saved login. Sign in again on the Zed plugin page."
+	}
+	return failure
+}
 
 // failureFrom reads a failed Zed response. action, when set, names what
 // failed at the front of the message.
