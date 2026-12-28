@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/whexy/whexy-cpa-store/compare/opencode-go-v0.10.0...opencode-go-v0.10.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **opencode-go:** advertise each model’s supported reasoning levels
+
 ## [0.10.0](https://github.com/whexy/whexy-cpa-store/compare/opencode-go-v0.9.0...opencode-go-v0.10.0) (2026-11-26)
 
 
