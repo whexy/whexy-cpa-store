@@ -54,6 +54,7 @@ type catalog struct {
 
 // catalogModel is one enabled model as the catalog describes it.
 type catalogModel struct {
+	Thinking   pluginapi.ThinkingSupport
 	Family     modelFamily
 	UpstreamID string
 	Name       string
@@ -237,6 +238,7 @@ func buildModels(family modelFamily, base modelsDevProvider, overlay configProvi
 			cost = override.Cost
 		}
 		out = append(out, catalogModel{
+			Thinking:         source.thinking(),
 			Family:           family,
 			UpstreamID:       id,
 			Name:             cmp.Or(strings.TrimSpace(override.Name), strings.TrimSpace(source.Name), id),
@@ -407,6 +409,7 @@ func (c catalog) modelInfos(cfg settings, family modelFamily) []pluginapi.ModelI
 		out = append(out, pluginapi.ModelInfo{
 			ID:                        exposedModelID(cfg, model.Family, model.UpstreamID),
 			Object:                    "model",
+			Thinking:                  &model.Thinking,
 			OwnedBy:                   providerKey,
 			Type:                      providerKey,
 			DisplayName:               model.Name,
@@ -621,15 +624,12 @@ func (s *catalogStore) registration(key string) (modelRegistration, bool) {
 	return reg, ok
 }
 
-// fingerprint covers what decides whether CPA must register one family's
-// list again: the models the settings serve, each with its protocol and
-// token limits. It is settings-dependent so that turning a model on or off
-// makes the next refresh rewrite the auth files, which is what makes CPA ask
-// for the model list again.
+// A change to the served models, their protocol, limits or reasoning controls
+// must trigger an auth file rewrite so CPA requests fresh model metadata.
 func (c catalog) fingerprint(cfg settings, family modelFamily) string {
 	sum := sha256.New()
 	for _, model := range c.served(cfg, family) {
-		fmt.Fprintf(sum, "%s|%s|%s|%d|%d|%d\n", model.Family, model.UpstreamID, model.Protocol, model.ContextLength, model.InputLimit, model.OutputLimit)
+		fmt.Fprintf(sum, "%s|%s|%s|%d|%d|%d|%v\n", model.Family, model.UpstreamID, model.Protocol, model.ContextLength, model.InputLimit, model.OutputLimit, model.Thinking)
 	}
 	return hex.EncodeToString(sum.Sum(nil))
 }

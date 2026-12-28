@@ -121,6 +121,11 @@ name, limits or price, replaces models.dev's. Models that models.dev marks
 deprecated are left out too, and so are the API families the plugin does not
 speak, such as Gemini. The OpenCode Go page's Models tab shows both lists.
 
+Go, Zen and Free advertise the reasoning levels listed for each model in
+models.dev. If a model only has a thinking toggle or a token budget, the
+plugin publishes those controls and leaves the effort list empty. CLIProxyAPI
+chooses the default from the advertised levels.
+
 **OpenCode Go models** are the subscription models. By default every ID
 carries the `opencode-go/` prefix, so Go never takes requests meant for
 another provider that serves the same model, such as `kimi-k3` through
