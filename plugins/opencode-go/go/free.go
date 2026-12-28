@@ -143,6 +143,7 @@ func (d *modelsDevCatalog) freeCatalog(live map[string]bool) (catalog, error) {
 			name = id
 		}
 		out = append(out, catalogModel{
+			Thinking:         model.thinking(),
 			Family:           familyFree,
 			UpstreamID:       id,
 			Name:             name,

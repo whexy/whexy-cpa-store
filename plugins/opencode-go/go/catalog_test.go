@@ -1041,3 +1041,64 @@ func TestModelsForAuthWithoutKeyReturnsNoModels(t *testing.T) {
 		t.Fatalf("resp = %+v", resp)
 	}
 }
+
+func TestCatalogReasoningOptions(t *testing.T) {
+	doc, err := parseModelsDev([]byte(`{
+  "opencode-go":{"npm":"@ai-sdk/openai-compatible","models":{
+   "flash":{"reasoning_options":[{"type":"effort","values":["low","high","max"]}]},
+   "binary":{"reasoning_options":[{"type":"effort","values":["none","high"]}]},
+   "toggle":{"reasoning_options":[{"type":"toggle"}]},
+   "unlisted":{}
+  }},
+  "opencode":{"npm":"@ai-sdk/openai-compatible","models":{
+   "shared":{"cost":{"input":0,"output":0},"reasoning_options":[
+    {"type":"toggle"},{"type":"effort","values":["low","high","xhigh"]},
+    {"type":"budget_tokens","min":1024,"max":262144}
+   ]}
+  }}
+ }`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultSettings()
+	cfg.ZenModels = []string{"shared"}
+	cat := buildCatalog(doc, workspaceConfig{})
+	free, err := doc.freeCatalog(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat.Free = free.Free
+	for _, tc := range []struct {
+		family   modelFamily
+		id       string
+		levels   string
+		zero     bool
+		min, max int
+	}{
+		{familyGo, "flash", "low,high,max", false, 0, 0},
+		{familyGo, "binary", "none,high", true, 0, 0},
+		{familyGo, "toggle", "", true, 0, 0},
+		{familyGo, "unlisted", "", false, 0, 0},
+		{familyZen, "shared", "low,high,xhigh", true, 1024, 262144},
+		{familyFree, "shared", "low,high,xhigh", true, 1024, 262144},
+	} {
+		t.Run(string(tc.family)+"/"+tc.id, func(t *testing.T) {
+			for _, model := range cat.modelInfos(cfg, tc.family) {
+				if model.Name != tc.id {
+					continue
+				}
+				got := model.Thinking
+				if got == nil || strings.Join(got.Levels, ",") != tc.levels || got.ZeroAllowed != tc.zero || got.Min != tc.min || got.Max != tc.max {
+					t.Fatalf("thinking = %+v, want %+v", got, tc)
+				}
+				return
+			}
+			t.Fatal("model missing")
+		})
+	}
+	before := cat.fingerprint(cfg, familyGo)
+	doc.Go.Models["flash"].ReasoningOptions[0].Values[0] = "minimal"
+	if buildCatalog(doc, workspaceConfig{}).fingerprint(cfg, familyGo) == before {
+		t.Fatal("effort change did not trigger registration")
+	}
+}

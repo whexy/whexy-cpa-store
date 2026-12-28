@@ -38,11 +38,19 @@ type modelsDevProvider struct {
 	Models map[string]modelsDevModel `json:"models"`
 }
 
+type reasoningOption struct {
+	Type   string   `json:"type"`
+	Values []string `json:"values"`
+	Min    int      `json:"min"`
+	Max    int      `json:"max"`
+}
+
 type modelsDevModel struct {
-	Name   string          `json:"name"`
-	Status string          `json:"status"`
-	Cost   json.RawMessage `json:"cost"`
-	Limit  struct {
+	ReasoningOptions []reasoningOption `json:"reasoning_options"`
+	Name             string            `json:"name"`
+	Status           string            `json:"status"`
+	Cost             json.RawMessage   `json:"cost"`
+	Limit            struct {
 		Context int64 `json:"context"`
 		Input   int64 `json:"input"`
 		Output  int64 `json:"output"`
@@ -56,6 +64,28 @@ type modelsDevModel struct {
 		NPM string `json:"npm"`
 		API string `json:"api"`
 	} `json:"provider"`
+}
+
+// CPA fills in generic effort levels for nil Thinking. An empty support
+// record keeps models without named efforts out of the effort picker.
+func (m modelsDevModel) thinking() pluginapi.ThinkingSupport {
+	var support pluginapi.ThinkingSupport
+	for _, option := range m.ReasoningOptions {
+		switch option.Type {
+		case "effort":
+			for _, level := range option.Values {
+				if level == "none" {
+					support.ZeroAllowed = true
+				}
+				support.Levels = append(support.Levels, level)
+			}
+		case "toggle":
+			support.ZeroAllowed = true
+		case "budget_tokens":
+			support.Min, support.Max = option.Min, option.Max
+		}
+	}
+	return support
 }
 
 // parseModelsDev reads models.dev's catalog. One without either OpenCode
