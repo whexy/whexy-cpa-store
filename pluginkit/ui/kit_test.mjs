@@ -47,13 +47,120 @@ test("without a DOM the kit exposes its helpers and empty paths", () => {
   assert.ok(Object.isFrozen(kit));
 });
 
-test("a typed key wins over Management Center's", () => {
-  const { kit } = load({
-    session: { ".management-key": "typed" },
-    local: { "cli-proxy-auth": '{"state":{"managementKey":"mc"}}' },
+const SAVED_KEY = "whexy-cpa-store.management-key";
+
+// loadPrompt evaluates kit.js with a stand-in for the page's #auth form.
+function loadPrompt(options) {
+  const page = load(options);
+  const elements = {
+    auth: {
+      hidden: true,
+      addEventListener: (_, listener) => (page.submit = listener),
+    },
+    "auth-key": { value: "", focus() {} },
+    "auth-error": { hidden: true, textContent: "" },
+  };
+  page.context.document = { getElementById: (id) => elements[id] };
+  page.elements = elements;
+  page.enter = (key) => {
+    elements["auth-key"].value = key;
+    return page.submit({ preventDefault() {} });
+  };
+  return page;
+}
+
+test("a typed key is saved only once it is verified", async () => {
+  const answers = { wrong: 401, banned: 403, right: 200 };
+  const page = loadPrompt({
+    respond: (_, init) => ({
+      status: answers[init.headers.Authorization.slice("Bearer ".length)],
+      body: { error: "from CPA" },
+    }),
   });
-  assert.equal(kit.auth.resolve(), "typed");
-  assert.equal(kit.auth.source, "session");
+  const { kit, calls, context, elements } = page;
+  let ready = 0;
+  kit.auth.init(() => ready++);
+  assert.equal(elements.auth.hidden, false);
+
+  for (const [key, message] of [
+    ["wrong", /rejected/],
+    ["banned", /from CPA/],
+  ]) {
+    calls.length = 0;
+    await page.enter(key);
+    assert.equal(calls.length, 1, "a wrong key is sent once");
+    assert.match(elements["auth-error"].textContent, message);
+    assert.equal(context.localStorage.getItem(SAVED_KEY), null);
+    assert.equal(kit.auth.key, "");
+    assert.equal(ready, 0);
+  }
+
+  await page.enter(" right ");
+  assert.equal(ready, 1);
+  assert.equal(elements.auth.hidden, true);
+  assert.equal(elements["auth-key"].value, "");
+  assert.equal(context.localStorage.getItem(SAVED_KEY), "right");
+});
+
+test("a saved key is used without asking and wins over Management Center's", () => {
+  const { kit, elements } = loadPrompt({
+    local: {
+      [SAVED_KEY]: "typed",
+      "cli-proxy-auth": '{"state":{"managementKey":"mc"}}',
+    },
+  });
+  let ready = 0;
+  kit.auth.init(() => ready++);
+  assert.equal(ready, 1);
+  assert.equal(elements.auth.hidden, true);
+  assert.equal(kit.auth.key, "typed");
+});
+
+test("a rejected saved key gives way to Management Center's", async () => {
+  const { kit, calls, context } = load({
+    local: {
+      [SAVED_KEY]: "old",
+      "cli-proxy-auth": '{"state":{"managementKey":"mc"}}',
+    },
+    respond: (_, init) =>
+      init.headers.Authorization === "Bearer mc"
+        ? { body: { ok: true } }
+        : { status: 401 },
+  });
+  kit.auth.onRejected(() => assert.fail("asked although a key is valid"));
+  kit.auth.resolve();
+  const answers = await Promise.all([kit.api("/a"), kit.api("/b")]);
+  assert.ok(answers.every((answer) => answer.ok));
+  assert.equal(calls.length, 4);
+  assert.equal(kit.auth.key, "mc");
+  assert.equal(context.localStorage.getItem(SAVED_KEY), null);
+});
+
+test("a key is kept while CPA fails or blocks the address", async () => {
+  for (const status of [403, 500, 502]) {
+    const { kit, context } = load({
+      local: { [SAVED_KEY]: "k" },
+      respond: () => ({ status }),
+    });
+    kit.auth.resolve();
+    await assert.rejects(kit.api("/status"), kit.ApiError);
+    assert.equal(kit.auth.key, "k");
+    assert.equal(context.localStorage.getItem(SAVED_KEY), "k");
+  }
+});
+
+test("rejecting an old key leaves one another page saved", async () => {
+  const { kit, context } = load({
+    local: { [SAVED_KEY]: "old" },
+    respond: (_, init) =>
+      init.headers.Authorization === "Bearer new"
+        ? { body: { ok: true } }
+        : { status: 401 },
+  });
+  kit.auth.resolve();
+  context.localStorage.setItem(SAVED_KEY, "new");
+  assert.ok((await kit.api("/status")).ok);
+  assert.equal(context.localStorage.getItem(SAVED_KEY), "new");
 });
 
 test("Management Center's key is used until it is rejected", async () => {
@@ -90,7 +197,7 @@ test("request encodes bodies and maps failures", async () => {
     },
   };
   const { kit, calls } = load({
-    session: { ".management-key": "k" },
+    local: { [SAVED_KEY]: "k" },
     respond: (url) =>
       answers[url.slice(url.lastIndexOf("/"))] ?? { body: { saved: true } },
   });

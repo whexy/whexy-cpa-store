@@ -31,6 +31,10 @@ A page therefore holds only its own rules and logic:
 - Scripts reach the shared runtime through the global `kit`: paths, the
   management key (`kit.auth.init`), requests (`kit.api`, `kit.cpa`) and DOM
   helpers (`kit.$`, `kit.h`).
+- `kit.auth.init` checks a typed key with CLIProxyAPI, then saves it in the
+  browser for every plugin page. A page asks again only after CLIProxyAPI
+  rejects the key. Plugin pages load without a login, so a plugin must never
+  send a key it stores to the browser.
 - Page logic tests that run a page's first `<script>` under `node:vm` load
   `ui/kit.js` into the same context first.
 

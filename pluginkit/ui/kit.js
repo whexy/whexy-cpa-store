@@ -116,7 +116,7 @@ globalThis.kit = (() => {
 
   // Management Center persists its connection, when "remember" is on, as
   // zustand state {"state":{"apiBase","managementKey"}}, obfuscated by its
-  // src/utils/encryption.ts. A key typed on a page lives in sessionStorage.
+  // src/utils/encryption.ts.
   function deobfuscate(payload) {
     const prefix = "enc::v1::";
     if (!payload.startsWith(prefix)) return payload;
@@ -159,27 +159,31 @@ globalThis.kit = (() => {
     }
   }
 
-  const sessionKey = pluginId + ".management-key";
-  const rejectedKey = pluginId + ".rejected-mc-auth";
+  // Every plugin page of one CLIProxyAPI shares the saved key.
+  const savedKey = "whexy-cpa-store.management-key" + (base && ":" + base);
+  const rejectedMCKey = pluginId + ".rejected-mc-auth";
+  // Storage may not work, so the keys rejected since the page loaded are
+  // also kept here.
+  const rejectedKeys = new Set();
   const rejectedListeners = [];
 
   const auth = {
     key: "",
-    // "session" for a key typed on the page, "mc" for Management Center's.
+    // "saved" for a key typed on a plugin page, "mc" for Management Center's.
     source: "",
 
     resolve() {
-      const typed = storage.get(sessionStorage, sessionKey);
-      if (typed) return this.set(typed, "session");
+      const saved = storage.get(localStorage, savedKey);
+      if (saved && !rejectedKeys.has(saved)) return this.set(saved, "saved");
       const raw = storage.get(localStorage, MC_AUTH_KEY);
-      const key = managementCenterState().managementKey;
+      const stored = managementCenterState().managementKey;
+      const key = typeof stored === "string" ? stored.trim() : "";
       if (
-        raw &&
-        raw !== storage.get(sessionStorage, rejectedKey) &&
-        typeof key === "string" &&
-        key.trim()
+        key &&
+        raw !== storage.get(sessionStorage, rejectedMCKey) &&
+        !rejectedKeys.has(key)
       )
-        return this.set(key.trim(), "mc");
+        return this.set(key, "mc");
       return this.set("", "");
     },
 
@@ -189,21 +193,33 @@ globalThis.kit = (() => {
       return this.key;
     },
 
+    // use saves a key CLIProxyAPI accepted, until it rejects it.
     use(key) {
-      storage.set(sessionStorage, sessionKey, key);
-      this.set(key, "session");
+      rejectedKeys.delete(key);
+      storage.set(localStorage, savedKey, key);
+      this.set(key, "saved");
+    },
+
+    // verify asks CLIProxyAPI whether key is valid and throws if it is not.
+    // It is a single request because wrong keys are counted, while a page
+    // loads with several.
+    async verify(key) {
+      await send(base + "/v0/management/debug", key);
     },
 
     // forget drops the key in use; a rejected Management Center key is not
     // offered again until Management Center stores another one.
     forget() {
+      rejectedKeys.add(this.key);
       if (this.source === "mc")
         storage.set(
           sessionStorage,
-          rejectedKey,
+          rejectedMCKey,
           storage.get(localStorage, MC_AUTH_KEY) || "",
         );
-      storage.remove(sessionStorage, sessionKey);
+      // Another page may have saved a newer key.
+      if (storage.get(localStorage, savedKey) === this.key)
+        storage.remove(localStorage, savedKey);
       this.set("", "");
     },
 
@@ -223,16 +239,26 @@ globalThis.kit = (() => {
     },
 
     // init wires the page's #auth form (#auth-key, optional #auth-error):
-    // it calls onReady once a key is available and asks again whenever the
-    // host rejects the key.
+    // it calls onReady once a valid key is available and asks again only
+    // when the host rejects the key and no other one is known.
     init(onReady) {
       const form = $("auth");
       const input = $("auth-key");
       const ask = (message) => this.ask(message);
-      form.addEventListener("submit", (event) => {
+      let verifying = false;
+      form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const key = input.value.trim();
-        if (!key) return;
+        if (!key || verifying) return;
+        verifying = true;
+        try {
+          await this.verify(key);
+        } catch (err) {
+          ask(err.message);
+          return;
+        } finally {
+          verifying = false;
+        }
         this.use(key);
         input.value = "";
         form.hidden = true;
@@ -244,15 +270,35 @@ globalThis.kit = (() => {
     },
   };
 
-  // request calls a management route with the key in use. CPA's config API
-  // answering exactly {"error":"not_found"} for an absent node returns
-  // `missing` when one is given; any other 404, or a body that is not JSON,
-  // say from a proxy in front of CPA, throws, so a save never mistakes an
-  // unreadable list for an empty one. A rejected key throws AuthError after
-  // the page's rejection listeners run; other failures throw ApiError.
-  async function request(url, { method = "GET", body, missing } = {}) {
+  // request calls a management route with the key in use. When that key is
+  // rejected it goes on with another known one; without any it throws
+  // AuthError after the page's rejection listeners run.
+  async function request(url, options) {
     if (!auth.key) throw new AuthError("No management key.");
-    const headers = { Authorization: "Bearer " + auth.key };
+    for (;;) {
+      const key = auth.key;
+      try {
+        return await send(url, key, options);
+      } catch (err) {
+        if (!(err instanceof AuthError)) throw err;
+        // A request sent alongside may have replaced the key already.
+        if (auth.key === key) {
+          auth.forget();
+          if (!auth.resolve())
+            for (const listener of rejectedListeners) listener(err.message);
+        }
+        if (!auth.key) throw err;
+      }
+    }
+  }
+
+  // send makes one management call with key. CPA's config API answering
+  // exactly {"error":"not_found"} for an absent node returns `missing` when
+  // one is given; any other 404, or a body that is not JSON, say from a proxy
+  // in front of CPA, throws, so a save never mistakes an unreadable list for
+  // an empty one. A rejected key throws AuthError, other failures ApiError.
+  async function send(url, key, { method = "GET", body, missing } = {}) {
+    const headers = { Authorization: "Bearer " + key };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     let response;
     try {
@@ -280,11 +326,7 @@ globalThis.kit = (() => {
       [data?.message, data?.error].find(
         (text) => typeof text === "string" && text,
       ) || "";
-    if (response.status === 401) {
-      auth.forget();
-      for (const listener of rejectedListeners) listener(REJECTED_MESSAGE);
-      throw new AuthError(REJECTED_MESSAGE);
-    }
+    if (response.status === 401) throw new AuthError(REJECTED_MESSAGE);
     const absent =
       response.status === 404 &&
       data?.error === "not_found" &&
