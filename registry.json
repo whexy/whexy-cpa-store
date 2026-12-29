@@ -72,16 +72,16 @@
         "model-router",
         "load-balancing"
       ],
-      "version": "0.3.0",
+      "version": "0.4.0",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/model-groups-v0.3.0/model-groups-v0.3.0-linux-amd64.zip",
-            "sha256": "23e670900bedf8fc978c539bb7659c69022e257021def98e14c662bfefa854eb",
-            "size": 7482943
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/model-groups-v0.4.0/model-groups-v0.4.0-linux-amd64.zip",
+            "sha256": "0fec8d79052be39017c641f5529cdff13923716efd1bd2ac77ed9ff8348d3493",
+            "size": 7484086
           }
         ]
       }
@@ -131,16 +131,16 @@
         "codex",
         "claude"
       ],
-      "version": "0.2.0",
+      "version": "0.3.0",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/reset-first-v0.2.0/reset-first-v0.2.0-linux-amd64.zip",
-            "sha256": "7446a356d6904f304c44acf98817e8be363c8ebb5a51832216880db4bc8be5a7",
-            "size": 4021495
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/reset-first-v0.3.0/reset-first-v0.3.0-linux-amd64.zip",
+            "sha256": "ca52af9dc7474e45e2cf52937e7490c7cfcb3cce8db8ac84e378d2ddd0c14ac7",
+            "size": 4021864
           }
         ]
       }
@@ -158,16 +158,16 @@
         "prompt",
         "interceptor"
       ],
-      "version": "0.2.0",
+      "version": "0.3.0",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/system-prompt-v0.2.0/system-prompt-v0.2.0-linux-amd64.zip",
-            "sha256": "5e1fd4f6535f9fed2969537fcf7700735258e83785614cf52b867f27574257b6",
-            "size": 4068646
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/system-prompt-v0.3.0/system-prompt-v0.3.0-linux-amd64.zip",
+            "sha256": "2a2619cc6c8c49dd403e4e7b8508ed8ec59d238247066b32a5b2aa972934a5f8",
+            "size": 4068928
           }
         ]
       }
@@ -187,16 +187,16 @@
         "cost",
         "dashboard"
       ],
-      "version": "0.8.0",
+      "version": "0.9.0",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/usage-dashboard-v0.8.0/usage-dashboard-v0.8.0-linux-amd64.zip",
-            "sha256": "9a51a2bf58502182a4a64eb68592308774df8760022a00b6d4882b38990bf353",
-            "size": 4325971
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/usage-dashboard-v0.9.0/usage-dashboard-v0.9.0-linux-amd64.zip",
+            "sha256": "f34b8c8a1df02dfe5edfaabb31d3d8474e54a1cb9fc5a7f99e55482a71c1fe8b",
+            "size": 4326413
           }
         ]
       }
