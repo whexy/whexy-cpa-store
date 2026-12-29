@@ -216,16 +216,16 @@
         "executor",
         "quota"
       ],
-      "version": "0.2.1",
+      "version": "0.3.0",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/zed-v0.2.1/zed-v0.2.1-linux-amd64.zip",
-            "sha256": "c169d99663115c0816c6c0936dbe50f4023d8cde7bd38d000d79b4e90d9c0d48",
-            "size": 11556132
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/zed-v0.3.0/zed-v0.3.0-linux-amd64.zip",
+            "sha256": "2ad7664b677e0126d7157cfe603255585170a11ba1664a58a4e7da32ce6da95d",
+            "size": 11554891
           }
         ]
       }
