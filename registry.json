@@ -175,7 +175,7 @@
     {
       "id": "usage-dashboard",
       "name": "Usage Dashboard",
-      "description": "Adds a Usage page to Management Center: processed tokens, estimated cost, sessions and cache savings over the past day, week, month or quarter, grouped by model family or by account and kept on disk, and the quota left in Claude, Codex, Grok, Meta and OpenCode Go accounts, recorded and projected.",
+      "description": "Adds a Usage page to Management Center: processed tokens, estimated cost, sessions and cache savings over the past day, week, month or quarter, grouped by model family or by account and kept on disk, and the quota left in each provider's accounts, recorded and projected.",
       "author": "Whexy",
       "repository": "https://github.com/whexy/whexy-cpa-store",
       "homepage": "https://github.com/whexy/whexy-cpa-store/tree/main/plugins/usage-dashboard",
@@ -187,16 +187,16 @@
         "cost",
         "dashboard"
       ],
-      "version": "0.9.0",
+      "version": "0.10.0",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/usage-dashboard-v0.9.0/usage-dashboard-v0.9.0-linux-amd64.zip",
-            "sha256": "f34b8c8a1df02dfe5edfaabb31d3d8474e54a1cb9fc5a7f99e55482a71c1fe8b",
-            "size": 4326413
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/usage-dashboard-v0.10.0/usage-dashboard-v0.10.0-linux-amd64.zip",
+            "sha256": "59dd72a1912f144efd6d2ac50297030bef9ad97725bf5f441bf90fc3844dd692",
+            "size": 5989089
           }
         ]
       }
