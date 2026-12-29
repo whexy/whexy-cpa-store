@@ -16,6 +16,7 @@ const (
 	defaultRetentionDays = 30
 	maxRetentionDays     = 400
 	defaultPricingURL    = "https://models.dev/api.json"
+	defaultManagementURL = "http://127.0.0.1:8317"
 )
 
 // settings are the plugin-owned values under plugins.configs.usage-dashboard.
@@ -24,9 +25,11 @@ type settings struct {
 	DataDir       string
 	RetentionDays int
 	PricingURL    string
-	// QuotaPollInterval is how often the quota of providers that send none
-	// in response headers is read; zero turns polling off.
+	// QuotaPollInterval is how often quota is read; zero reads none and
+	// leaves the recorded history.
 	QuotaPollInterval time.Duration
+	// ManagementURL is CLIProxyAPI's own address.
+	ManagementURL string
 	// FamilyRules are the configured model_families overrides, matched in
 	// pattern order before the built-in rules.
 	FamilyRules []familyRule
@@ -38,13 +41,14 @@ type rawSettings struct {
 	Pricing           *bool             `yaml:"pricing"`
 	PricingURL        string            `yaml:"pricing_url"`
 	QuotaPollInterval string            `yaml:"quota_poll_interval"`
+	ManagementURL     string            `yaml:"management_url"`
 	ModelFamilies     map[string]string `yaml:"model_families"`
 }
 
 var currentConfig atomic.Pointer[settings]
 
 func defaultSettings() settings {
-	return settings{RetentionDays: defaultRetentionDays, PricingURL: defaultPricingURL, QuotaPollInterval: defaultQuotaPollInterval}
+	return settings{RetentionDays: defaultRetentionDays, PricingURL: defaultPricingURL, QuotaPollInterval: defaultQuotaPollInterval, ManagementURL: defaultManagementURL}
 }
 
 func currentSettings() settings {
@@ -110,6 +114,13 @@ func parseSettings(request []byte) (settings, error) {
 			return settings{}, fmt.Errorf("quota_poll_interval must be off or a duration of at least %s, got %q", minQuotaPollInterval, raw.QuotaPollInterval)
 		}
 		cfg.QuotaPollInterval = interval
+	}
+	managementURL, errManagement := config.URL("management_url", raw.ManagementURL)
+	if errManagement != nil {
+		return settings{}, errManagement
+	}
+	if managementURL != "" {
+		cfg.ManagementURL = managementURL
 	}
 	rules, errRules := parseFamilyRules(raw.ModelFamilies)
 	if errRules != nil {

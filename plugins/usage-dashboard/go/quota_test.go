@@ -13,90 +13,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-func TestQuotaFromClaudeHeaders(t *testing.T) {
-	at := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	record := pluginapi.UsageRecord{
-		Provider:    "claude",
-		AuthIndex:   "a1",
-		RequestedAt: at,
-		ResponseHeaders: http.Header{
-			"Anthropic-Ratelimit-Unified-5h-Utilization":    {"0.0"},
-			"Anthropic-Ratelimit-Unified-5h-Reset":          {"1787296800"},
-			"Anthropic-Ratelimit-Unified-7d-Utilization":    {"0.53"},
-			"Anthropic-Ratelimit-Unified-7d-Reset":          {"1787695200"},
-			"Anthropic-Ratelimit-Unified-7d_oi-Utilization": {"1.02"},
-		},
-	}
-	sample, ok := quotaFromRecord(record)
-	if !ok {
-		t.Fatal("Claude headers must yield a sample")
-	}
-	want := quotaSample{At: at.UnixMilli(), Account: "a1", Provider: "claude", Windows: []quotaWindow{
-		{ID: "5h", Remaining: 100, ResetAt: 1787296800000, PeriodMinutes: 300},
-		{ID: "7d", Remaining: 47, ResetAt: 1787695200000, PeriodMinutes: 10080},
-	}}
-	if !reflect.DeepEqual(sample, want) {
-		t.Fatalf("sample = %+v, want %+v", sample, want)
-	}
-}
-
-func TestQuotaFromCodexHeaders(t *testing.T) {
-	at := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	// Keys as a JSON round trip may leave them: not canonical.
-	record := pluginapi.UsageRecord{
-		Provider:    "Codex",
-		AuthIndex:   "c1",
-		RequestedAt: at,
-		ResponseHeaders: http.Header{
-			"x-codex-primary-used-percent":        {"81"},
-			"x-codex-primary-window-minutes":      {"300"},
-			"x-codex-primary-reset-after-seconds": {"3600"},
-			"X-Codex-Secondary-Used-Percent":      {"12.5"},
-			"X-Codex-Secondary-Window-Minutes":    {"10080"},
-			"X-Codex-Secondary-Reset-At":          {"1787695200"},
-		},
-	}
-	sample, ok := quotaFromRecord(record)
-	if !ok {
-		t.Fatal("Codex headers must yield a sample")
-	}
-	want := []quotaWindow{
-		{ID: "5h", Remaining: 19, ResetAt: at.Add(time.Hour).UnixMilli(), PeriodMinutes: 300},
-		{ID: "7d", Remaining: 87.5, ResetAt: 1787695200000, PeriodMinutes: 10080},
-	}
-	if sample.Provider != "codex" || !reflect.DeepEqual(sample.Windows, want) {
-		t.Fatalf("sample = %+v", sample)
-	}
-
-	// A plan with only a weekly window reports it as primary; it still pools
-	// with the others' 7d.
-	weekly, _ := quotaFromRecord(pluginapi.UsageRecord{
-		Provider:  "codex",
-		AuthIndex: "c2",
-		ResponseHeaders: http.Header{
-			"X-Codex-Primary-Used-Percent":   {"40"},
-			"X-Codex-Primary-Window-Minutes": {"10080"},
-		},
-	})
-	if len(weekly.Windows) != 1 || weekly.Windows[0].ID != "7d" || weekly.Windows[0].ResetAt != 0 {
-		t.Fatalf("weekly-only = %+v", weekly.Windows)
-	}
-}
-
-func TestQuotaFromRecordSkipsOthers(t *testing.T) {
-	headers := http.Header{"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.5"}}
-	for name, record := range map[string]pluginapi.UsageRecord{
-		"no account":       {Provider: "claude", ResponseHeaders: headers},
-		"other provider":   {Provider: "xai", AuthIndex: "x", ResponseHeaders: http.Header{"X-Ratelimit-Remaining-Tokens": {"9"}}},
-		"no quota headers": {Provider: "claude", AuthIndex: "a", ResponseHeaders: http.Header{"Content-Type": {"application/json"}}},
-		"unreadable":       {Provider: "claude", AuthIndex: "a", ResponseHeaders: http.Header{"Anthropic-Ratelimit-Unified-7d-Utilization": {"half"}}},
-	} {
-		if _, ok := quotaFromRecord(record); ok {
-			t.Errorf("%s: must yield no sample", name)
-		}
-	}
-}
-
 func testSample(at time.Time, account string, fiveHour, weekly float64, weeklyReset time.Time) quotaSample {
 	return quotaSample{At: at.UnixMilli(), Account: account, Provider: "claude", Windows: []quotaWindow{
 		{ID: "5h", Remaining: fiveHour, ResetAt: at.Add(2 * time.Hour).Truncate(time.Hour).UnixMilli(), PeriodMinutes: 300},
@@ -194,6 +110,7 @@ func TestBuildQuotaReport(t *testing.T) {
 		testSample(now, "claude-1", 90, 70, now),
 		testSample(now, "removed", 90, 70, now),
 		testSample(now, "codex-off", 90, 70, now),
+		testSample(now, "zed", 90, 70, now),
 	}
 	entries := []pluginapi.HostAuthFileEntry{
 		{AuthIndex: "claude-1", Provider: "claude", Email: "one@example.com"},
@@ -203,10 +120,12 @@ func TestBuildQuotaReport(t *testing.T) {
 		{AuthIndex: "meta", Provider: "meta", Email: "meta@example.com"},
 		{AuthIndex: "go", Provider: "opencode-go", Label: "workspace"},
 		{AuthIndex: "gemini", Provider: "gemini", Email: "gemini@example.com"},
+		// A plugin serves this one's quota, and it has been read.
+		{AuthIndex: "zed", Provider: "zed", Label: "editor"},
 	}
 	saved := map[string]accountInfo{"removed": {Label: "gone@example.com", Provider: "claude"}}
 
-	view := buildQuotaReport(now, samples, saved, entries, true)
+	view := buildQuotaReport(now, samples, nil, saved, entries, true)
 	var got []string
 	for _, account := range view.Accounts {
 		got = append(got, account.Provider+" "+account.Label+" "+strings.Repeat("*", len(account.Samples)))
@@ -217,35 +136,26 @@ func TestBuildQuotaReport(t *testing.T) {
 		"meta meta@example.com ",
 		"opencode-go workspace ",
 		"xai grok@example.com ",
+		"zed editor *",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("listed accounts = %q, want %q", got, want)
 	}
 
-	unlisted := buildQuotaReport(now, samples, saved, nil, false)
-	if len(unlisted.Accounts) != 3 || unlisted.Accounts[2].Label != "gone@example.com" {
+	unlisted := buildQuotaReport(now, samples, nil, saved, nil, false)
+	if len(unlisted.Accounts) != 4 || unlisted.Accounts[3].Label != "gone@example.com" {
 		t.Fatalf("without the host's list = %+v", unlisted.Accounts)
 	}
 }
 
-// The host sends the record with Go field names; ResponseHeaders must
-// survive that.
-func TestHandleUsageKeepsQuota(t *testing.T) {
-	dir := t.TempDir()
-	now := time.Now().UTC()
-	active := newStore(dir, 30)
-	active.now = fixedClock(now)
-	active.tick()
-	previous := current.Load()
-	current.Store(active)
-	t.Cleanup(func() {
-		current.Store(previous)
-		active.close()
-	})
+// Response headers cover only the use that passes CLIProxyAPI, so they are no
+// source of quota.
+func TestUsageRecordsYieldNoQuota(t *testing.T) {
+	active := installStore(t)
 	raw, _ := json.Marshal(pluginapi.UsageRecord{
 		Provider:    "claude",
 		AuthIndex:   "a1",
-		RequestedAt: now,
+		RequestedAt: time.Now(),
 		ResponseHeaders: http.Header{
 			"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.25"},
 		},
@@ -253,8 +163,21 @@ func TestHandleUsageKeepsQuota(t *testing.T) {
 	if _, errHandle := handleUsage(raw); errHandle != nil {
 		t.Fatal(errHandle)
 	}
-	samples, _ := active.quotaSnapshot(0)
-	if len(samples) != 1 || samples[0].Windows[0].Remaining != 75 {
+	if samples, _ := active.quotaSnapshot(0); len(samples) != 0 {
 		t.Fatalf("samples = %+v", samples)
+	}
+}
+
+func TestLastReadingOutlivesUnchangedSamples(t *testing.T) {
+	active := installStore(t)
+	now := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	reset := now.Add(72 * time.Hour)
+	active.addQuota(testSample(now, "a", 90, 70, reset))
+	active.addQuota(testSample(now.Add(2*time.Minute), "a", 90, 70, reset))
+	if samples, _ := active.quotaSnapshot(0); len(samples) != 1 {
+		t.Fatalf("samples = %+v, want the unchanged one left out", samples)
+	}
+	if got := active.lastReadings()["a"].At; got != now.Add(2*time.Minute).UnixMilli() {
+		t.Fatalf("last reading at %d", got)
 	}
 }

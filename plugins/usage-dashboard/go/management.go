@@ -33,11 +33,11 @@ var router = manage.NewRouter(manage.Config{
 	Page:     &manage.Page{Menu: menuLabel, Description: "Token usage and estimated cost by model family or account, and the quota left in each provider's accounts.", HTML: dashboardPage},
 	Logo:     logoSVG,
 	Routes: []manage.Route{
-		{Method: http.MethodGet, Path: summaryPath, Description: "Usage totals, per-group series and per-model rows: ?range=24h|7d|30d|90d&group=family|account&tz=<IANA zone>.", Handle: handleSummary},
-		{Method: http.MethodGet, Path: pricesPath, Description: "Every model in retained usage with its custom and models.dev price.", Handle: handlePrices},
-		{Method: http.MethodGet, Path: quotaPath, Description: "Accounts of every provider whose quota is recorded, with their readings: ?from=<RFC 3339 time>.", Handle: handleQuota},
-		{Method: http.MethodGet, Path: poolsPath, Description: "Each provider's quota pool, recorded and projected: ?burn=24h&usage=1&from=<RFC 3339>&until=<RFC 3339>&step=10m&series=accounts|pool|none.", Handle: handlePools},
-		{Method: http.MethodPut, Path: pricesPath, Description: `Replace the custom prices: {"models":{"<model>":{"input":..,"output":..,"cache_read":..,"cache_write":..}}}, USD per million tokens.`, Handle: handleSavePrices},
+		{Method: http.MethodGet, Path: summaryPath, Description: "Usage totals, per-group series and per-model rows: ?range=24h|7d|30d|90d&group=family|account&tz=<IANA zone>.", Handle: withKey(handleSummary)},
+		{Method: http.MethodGet, Path: pricesPath, Description: "Every model in retained usage with its custom and models.dev price.", Handle: withKey(handlePrices)},
+		{Method: http.MethodGet, Path: quotaPath, Description: "Accounts of every provider whose quota is recorded, with their readings: ?from=<RFC 3339 time>.", Handle: withKey(handleQuota)},
+		{Method: http.MethodGet, Path: poolsPath, Description: "Each provider's quota pool, recorded and projected: ?burn=24h&usage=1&from=<RFC 3339>&until=<RFC 3339>&step=10m&series=accounts|pool|none.", Handle: withKey(handlePools)},
+		{Method: http.MethodPut, Path: pricesPath, Description: `Replace the custom prices: {"models":{"<model>":{"input":..,"output":..,"cache_read":..,"cache_write":..}}}, USD per million tokens.`, Handle: withKey(handleSavePrices)},
 	},
 })
 

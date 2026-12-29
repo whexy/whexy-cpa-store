@@ -2497,8 +2497,7 @@
         }
       });
 
-      // Quota: each provider's pool across its accounts, as recorded from
-      // the responses CLIProxyAPI served and from usage endpoints, and as
+      // Quota: each provider's pool across its accounts, as recorded and as
       // projected from the current burn. Claude, Codex and Grok take the
       // series slot of the family they serve (report.go familySlots); a
       // provider that serves no one family takes series-other, so it never
@@ -2625,9 +2624,14 @@
       function renderQuota() {
         const data = quota.data;
         const sections = data ? data.providers : [];
-        $("quota").hidden = !sections.length && !quota.error;
-        $("quota-error").textContent = quota.error;
-        $("quota-error").hidden = !quota.error;
+        const problem =
+          quota.error ||
+          (data?.polling.error
+            ? "Quota is not being read: " + data.polling.error
+            : "");
+        $("quota").hidden = !sections.length && !problem;
+        $("quota-error").textContent = problem;
+        $("quota-error").hidden = !problem;
         quota.panels = [];
         const panels = [];
         for (const section of sections) panels.push(quotaPanel(section, data));
@@ -2708,6 +2712,15 @@
           String(poolNow),
           h("span", { class: "figure-unit" }, "% of " + section.capacity + "%"),
         );
+        const age = section.stale
+          ? h(
+              "p",
+              { class: "error" },
+              "Last read " +
+                formatQuotaDuration(now - section.read_at) +
+                " ago. The quota left now may differ.",
+            )
+          : null;
 
         const projected = Boolean(section.projected);
         const notBy = "Not by " + quotaDate.format(data.horizon);
@@ -2770,7 +2783,7 @@
               {
                 class: "chart-legend-item",
                 title:
-                  "Read from the responses CLIProxyAPI served and from each provider's usage endpoint.",
+                  "Read from each provider through CLIProxyAPI's management API.",
               },
               h("span", { class: "chart-key-line" }),
               "Recorded",
@@ -2827,7 +2840,7 @@
           svg,
           tooltip,
         );
-        article.append(title, hero, stats, legend, wrap);
+        article.append(title, hero, ...(age ? [age] : []), stats, legend, wrap);
 
         const panel = {
           provider,
