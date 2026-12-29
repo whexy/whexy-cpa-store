@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/whexy/whexy-cpa-store/compare/zed-v0.2.1...zed-v0.3.0) (2026-12-29)
+
+
+### Features
+
+* **pluginkit:** remember the management key on every plugin page
+
 ## [0.2.1](https://github.com/whexy/whexy-cpa-store/compare/zed-v0.2.0...zed-v0.2.1) (2026-12-21)
 
 

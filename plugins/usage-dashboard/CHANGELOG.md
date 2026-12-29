@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/whexy/whexy-cpa-store/compare/usage-dashboard-v0.8.0...usage-dashboard-v0.9.0) (2026-12-29)
+
+
+### Features
+
+* **pluginkit:** remember the management key on every plugin page
+
 ## [0.8.0](https://github.com/whexy/whexy-cpa-store/compare/usage-dashboard-v0.7.0...usage-dashboard-v0.8.0) (2026-11-26)
 
 

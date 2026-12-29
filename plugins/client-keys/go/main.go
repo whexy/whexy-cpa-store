@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	pluginVersion = "0.3.0"
+	pluginVersion = "0.4.0"
 
 	pluginID    = "client-keys"
 	displayName = "Client keys"
