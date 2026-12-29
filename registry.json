@@ -16,16 +16,16 @@
         "interceptor",
         "management"
       ],
-      "version": "0.3.0",
+      "version": "0.4.0",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/client-keys-v0.3.0/client-keys-v0.3.0-linux-amd64.zip",
-            "sha256": "0fe2a968a1e00cc8f6189a4133a6506630959ec50bcfd7b35daf65aac3fc8a4d",
-            "size": 7406190
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/client-keys-v0.4.0/client-keys-v0.4.0-linux-amd64.zip",
+            "sha256": "7bcc26bd301199f702428042c833a674ac1cb36519073408827ba818b747e4ea",
+            "size": 7406295
           }
         ]
       }
@@ -44,16 +44,16 @@
         "catalog",
         "registry"
       ],
-      "version": "0.2.0",
+      "version": "0.3.0",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/extra-models-v0.2.0/extra-models-v0.2.0-linux-amd64.zip",
-            "sha256": "b50a1206e22d575ae3b1bd78694c9dda896c246279e78a054a65ab43dd7ec373",
-            "size": 3921656
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/extra-models-v0.3.0/extra-models-v0.3.0-linux-amd64.zip",
+            "sha256": "70034b81f9262b2d53ca5fbf01fb010593bd6e398077dd2e894de76f806dbb94",
+            "size": 3922049
           }
         ]
       }
@@ -101,16 +101,16 @@
         "executor",
         "quota"
       ],
-      "version": "0.10.1",
+      "version": "0.11.0",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/opencode-go-v0.10.1/opencode-go-v0.10.1-linux-amd64.zip",
-            "sha256": "4ceb5c2636781bf71cbfb2bd30646552ad6ed016418f4de2ebeedb714f2c5af0",
-            "size": 11516896
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/opencode-go-v0.11.0/opencode-go-v0.11.0-linux-amd64.zip",
+            "sha256": "59d7daea80f248c71f2ca807b5a21a8169e6bab3dd120d6ecc9045dc48cbcf9c",
+            "size": 11517719
           }
         ]
       }
