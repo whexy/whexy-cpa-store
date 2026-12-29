@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/whexy/whexy-cpa-store/compare/usage-dashboard-v0.9.0...usage-dashboard-v0.10.0) (2026-12-29)
+
+
+### Features
+
+* **usage-dashboard:** read quota through CLIProxyAPI's management API
+
 ## [0.9.0](https://github.com/whexy/whexy-cpa-store/compare/usage-dashboard-v0.8.0...usage-dashboard-v0.9.0) (2026-12-29)
 
 

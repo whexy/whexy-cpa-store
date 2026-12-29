@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	pluginVersion = "0.9.0"
+	pluginVersion = "0.10.0"
 
 	pluginID    = "usage-dashboard"
 	displayName = "Usage Dashboard"
