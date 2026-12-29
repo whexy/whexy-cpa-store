@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	pluginVersion = "0.3.0"
+	pluginVersion = "0.4.0"
 
 	// Background work gets this long to observe cancellation before the host
 	// unloads the library underneath it.

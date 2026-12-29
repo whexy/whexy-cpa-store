@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	pluginVersion = "0.2.1"
+	pluginVersion = "0.3.0"
 
 	providerKey = "zed"
 	displayName = "Zed"

@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	pluginVersion = "0.10.1"
+	pluginVersion = "0.11.0"
 
 	providerKey = "opencode-go"
 	displayName = "OpenCode Go"

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/whexy/whexy-cpa-store/compare/model-groups-v0.3.0...model-groups-v0.4.0) (2026-12-29)
+
+
+### Features
+
+* **pluginkit:** remember the management key on every plugin page
+
 ## [0.3.0](https://github.com/whexy/whexy-cpa-store/compare/model-groups-v0.2.1...model-groups-v0.3.0) (2026-11-26)
 
 
