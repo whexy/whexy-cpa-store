@@ -143,6 +143,7 @@ KB.
   "burn_hours": 3,
   "usage_factor": 1,
   "step_minutes": 60,
+  "polling": { "enabled": true, "interval_seconds": 120 },
   "providers": [
     {
       "provider": "claude",
@@ -153,13 +154,23 @@ KB.
         {
           "label": "a@example.com",
           "remaining": 81,
-          "reset_at": 1793196000000
+          "reset_at": 1793196000000,
+          "read_at": 1793016000000,
+          "stale": false
         },
-        { "label": "b@example.com", "remaining": 60, "reset_at": 1793196000000 }
+        {
+          "label": "b@example.com",
+          "remaining": 60,
+          "reset_at": 1793196000000,
+          "read_at": 1793005200000,
+          "stale": true
+        }
       ],
       "unreported": ["c@example.com"],
       "capacity": 200,
       "remaining": 141,
+      "read_at": 1793005200000,
+      "stale": true,
       "burn": { "per_hour": 3, "source": "recorded", "covered_ms": 10800000 },
       "projected_burn": 3,
       "pool_empty_at": 1793185200000,
@@ -205,6 +216,8 @@ KB.
       "unreported": ["x@example.com"],
       "capacity": 0,
       "remaining": 0,
+      "read_at": null,
+      "stale": false,
       "burn": null,
       "projected_burn": null,
       "pool_empty_at": null,
@@ -221,15 +234,26 @@ account. Rates are points per hour.
 
 - `now` is the plugin's clock, or its latest reading when that is later.
   `horizon` is 14 days after it.
+- `polling` says whether quota is being read (`enabled`, false with
+  `quota_poll_interval: off`) and how often. `polling.error` appears when the
+  last poll could read nothing, such as without a usable management key.
 - `providers` come in the order Claude, Codex, Grok (`xai`), Meta,
-  OpenCode Go (`opencode-go`), each only when CLIProxyAPI has an enabled
-  account of it. A provider none of whose accounts has a reading yet has
-  `window: null`, its accounts in `unreported` and nothing else.
+  OpenCode Go (`opencode-go`), Kimi, Antigravity, then any other that a
+  plugin serves, by key. Each appears only when CLIProxyAPI has an enabled
+  account of it, and the last group only once an account has been read. A
+  provider none of whose accounts has a reading yet has `window: null`, its
+  accounts in `unreported` and nothing else.
 - `accounts` are the accounts in the pool, in the order of every
   per-account array; `account_count` is their number and `capacity` is 100
-  for each. `reset_at` is the account's next reset, null when unknown.
-  `unreported` names enabled accounts with no reading of this window.
-- `remaining` is the pool now.
+  for each. `reset_at` is the account's next reset, null when unknown or
+  when its window has reset since it was read. `unreported` names enabled
+  accounts with no reading of this window.
+- `remaining` is the sum of the accounts' last readings.
+- `read_at` is when an account was last read, and for a pool the oldest of
+  its accounts. `stale` marks a figure that may no longer hold: the reading
+  is older than three polls and 10 minutes, or its window has reset since. A
+  pool is stale when any of its accounts is. Show the age of a stale figure
+  instead of presenting it as current.
 - `burn` is null when nothing is known. Its `source` is `recorded` when it was
   measured over the lookback, and `covered_ms` says how much of the lookback
   the readings covered; it is `window`, with `covered_ms` 0, when less than

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,11 +40,14 @@ const (
 	// A window open for less than this has too little use behind it for an
 	// average.
 	minWindowAverage = time.Hour
-	// A rise this large with no reset passed still restored quota.
-	riseThreshold = 0.5
+	// A rise larger than this with no reset passed still restored quota.
+	// Providers round to whole points, so one figure can waver by one.
+	riseThreshold = 1.5
 	// Rises below a point are rounding, not a reset.
 	minJump     = 1.0
 	poolEpsilon = 1e-6
+	// A reading is stale after three missed polls, and never before this.
+	minStaleAge = 10 * time.Minute
 )
 
 const (
@@ -51,13 +55,32 @@ const (
 	msHour   = float64(time.Hour / time.Millisecond)
 )
 
+type poolProvider struct{ key, label string }
+
 // poolProviders orders the providers and names them.
-var poolProviders = []struct{ key, label string }{
+var poolProviders = []poolProvider{
 	{"claude", "Claude"},
 	{"codex", "Codex"},
 	{"xai", "Grok"},
 	{"meta", "Meta"},
 	{"opencode-go", "OpenCode Go"},
+	{"kimi", "Kimi"},
+	{"antigravity", "Antigravity"},
+}
+
+// orderedPoolProviders is poolProviders and then any other provider among
+// accounts, which a plugin serves.
+func orderedPoolProviders(accounts []quotaAccountView) []poolProvider {
+	providers := slices.Clone(poolProviders)
+	named := len(providers)
+	for _, account := range accounts {
+		if account.Provider == "" || slices.ContainsFunc(providers, func(p poolProvider) bool { return p.key == account.Provider }) {
+			continue
+		}
+		providers = append(providers, poolProvider{account.Provider, strings.ToUpper(account.Provider[:1]) + account.Provider[1:]})
+	}
+	slices.SortFunc(providers[named:], func(a, b poolProvider) int { return strings.Compare(a.key, b.key) })
+	return providers
 }
 
 // trackPoint is one reading of an account's pooled window. resetAt and
@@ -94,25 +117,26 @@ func indexAtOrBefore(n int, timeOf func(int) float64, t float64) int {
 }
 
 // trackValueAt is the window's figure at t: the reading then standing, or
-// 100 once its reset passed. Every change of a pooled window is kept, so it
-// held still between readings. False before the first reading.
+// 100 from its reset to the reading that followed. The last reading stands
+// past its reset, since only the next one can tell what the window holds.
+// False before the first reading.
 func trackValueAt(track []trackPoint, t float64) (float64, bool) {
 	index := indexAtOrBefore(len(track), func(i int) float64 { return track[i].at }, t)
 	if index < 0 {
 		return 0, false
 	}
 	point := track[index]
-	if point.resetAt != 0 && point.resetAt <= t {
+	if point.resetAt != 0 && point.resetAt <= t && index+1 < len(track) {
 		return 100, true
 	}
 	return point.remaining, true
 }
 
 // usageBuckets is the points used in each step bucket from `from`, and how
-// much of each bucket the readings cover, from the first reading to now. A
+// much of each bucket the readings cover, from the first reading to end. A
 // drop between two readings is spread over the time between them; across a
 // reset only the use after it is known.
-func usageBuckets(track []trackPoint, from, step float64, count int, now float64) (used, covered []float64) {
+func usageBuckets(track []trackPoint, from, step float64, count int, end float64) (used, covered []float64) {
 	used = make([]float64, count)
 	covered = make([]float64, count)
 	spread := func(target []float64, start, end, amount float64) {
@@ -133,8 +157,8 @@ func usageBuckets(track []trackPoint, from, step float64, count int, now float64
 			}
 		}
 	}
-	if len(track) > 0 && now > track[0].at {
-		spread(covered, track[0].at, now, now-track[0].at)
+	if len(track) > 0 && end > track[0].at {
+		spread(covered, track[0].at, end, end-track[0].at)
 	}
 	for index := 0; index+1 < len(track); index++ {
 		before, after := track[index], track[index+1]
@@ -212,6 +236,10 @@ type poolMember struct {
 	// resetAt is the next reset after now; zero when unknown.
 	resetAt float64
 	period  float64
+	// readAt is when the figure was last read, and stale marks one that may
+	// no longer hold.
+	readAt float64
+	stale  bool
 }
 
 type poolEvent struct {
@@ -244,15 +272,7 @@ func projectPool(members []poolMember, burnPerHour, from, until, step float64) p
 	nextReset := make([]float64, n)
 	for i, member := range members {
 		remaining[i] = min(100, max(0, member.remaining))
-		switch {
-		case member.resetAt == 0:
-		case member.resetAt > from:
-			nextReset[i] = member.resetAt
-		default:
-			// The reading predates its reset, which has since restored it.
-			remaining[i] = 100
-			nextReset[i] = upcomingReset(member.resetAt, member.period, from)
-		}
+		nextReset[i] = member.resetAt
 	}
 	var p projection
 	push := func(at float64) {
@@ -409,6 +429,8 @@ type poolOptions struct {
 	now, start, end float64
 	lookback, step  float64
 	usageFactor     float64
+	// staleAfter is the age from which a reading is marked stale.
+	staleAfter float64
 }
 
 type poolJump struct {
@@ -489,9 +511,16 @@ func buildPool(accounts []quotaAccountView, opts poolOptions) (pool, bool) {
 			remaining = last.remaining
 		}
 		member := poolMember{name: account.Label, track: track, remaining: remaining, period: last.period}
-		if last.resetAt != 0 {
-			member.resetAt = upcomingReset(last.resetAt, last.period, now)
+		if last.resetAt > now {
+			member.resetAt = last.resetAt
 		}
+		member.readAt = last.at
+		if float64(account.Samples[len(account.Samples)-1].At) == last.at {
+			// The account's latest readings all had this window.
+			member.readAt = max(last.at, float64(account.ReadAt))
+		}
+		member.stale = now-member.readAt > opts.staleAfter ||
+			(last.resetAt != 0 && last.resetAt <= now && member.readAt < last.resetAt)
 		out.members = append(out.members, member)
 	}
 	if len(out.members) == 0 {
@@ -567,7 +596,7 @@ func buildPool(accounts []quotaAccountView, opts poolOptions) (pool, bool) {
 	lookback := opts.lookback
 	recent := make([]usageTotals, len(members))
 	for i, member := range members {
-		recent[i] = runningUsage(usageBuckets(member.track, now-lookback, lookback, 1, now))
+		recent[i] = runningUsage(usageBuckets(member.track, now-lookback, lookback, 1, member.readAt))
 	}
 	if perHour, covered, ok := poolRate(recent, 0, 0); ok {
 		out.burn = &poolBurn{perHour: perHour, source: "recorded", coveredMs: covered}
@@ -580,7 +609,7 @@ func buildPool(accounts []quotaAccountView, opts poolOptions) (pool, bool) {
 	drainSteps := max(0, int(math.Ceil((recordedEnd-start)/step)))
 	drainUsages := make([]usageTotals, len(members))
 	for i, member := range members {
-		drainUsages[i] = runningUsage(usageBuckets(member.track, start-float64(lookbackSteps)*step, step, lookbackSteps+drainSteps, now))
+		drainUsages[i] = runningUsage(usageBuckets(member.track, start-float64(lookbackSteps)*step, step, lookbackSteps+drainSteps, member.readAt))
 	}
 	out.drainTimes = make([]float64, drainSteps)
 	out.drainValues = make([]*float64, drainSteps)
@@ -780,26 +809,31 @@ func shortDuration(d time.Duration) string {
 // figures are percentage points: an account holds 0 to 100, a pool 100 per
 // account.
 type poolsView struct {
-	GeneratedAt time.Time  `json:"generated_at"`
-	Now         int64      `json:"now"`
-	From        int64      `json:"from"`
-	Until       int64      `json:"until"`
-	Horizon     int64      `json:"horizon"`
-	BurnHours   float64    `json:"burn_hours"`
-	UsageFactor float64    `json:"usage_factor"`
-	StepMinutes float64    `json:"step_minutes"`
-	Providers   []poolView `json:"providers"`
+	GeneratedAt time.Time `json:"generated_at"`
+	Now         int64     `json:"now"`
+	From        int64     `json:"from"`
+	Until       int64     `json:"until"`
+	Horizon     int64     `json:"horizon"`
+	BurnHours   float64   `json:"burn_hours"`
+	UsageFactor float64   `json:"usage_factor"`
+	StepMinutes float64   `json:"step_minutes"`
+	// Polling says how the readings are taken, and what keeps them from it.
+	Polling   pollingView `json:"polling"`
+	Providers []poolView  `json:"providers"`
 }
 
 type poolView struct {
-	Provider      string              `json:"provider"`
-	Label         string              `json:"label"`
-	Window        *poolWindowView     `json:"window"`
-	AccountCount  int                 `json:"account_count"`
-	Accounts      []poolAccountView   `json:"accounts"`
-	Unreported    []string            `json:"unreported"`
-	Capacity      int                 `json:"capacity"`
-	Remaining     float64             `json:"remaining"`
+	Provider     string            `json:"provider"`
+	Label        string            `json:"label"`
+	Window       *poolWindowView   `json:"window"`
+	AccountCount int               `json:"account_count"`
+	Accounts     []poolAccountView `json:"accounts"`
+	Unreported   []string          `json:"unreported"`
+	Capacity     int               `json:"capacity"`
+	Remaining    float64           `json:"remaining"`
+	// ReadAt is the oldest of the accounts' readings.
+	ReadAt        *int64              `json:"read_at"`
+	Stale         bool                `json:"stale"`
 	Burn          *poolBurnView       `json:"burn"`
 	ProjectedBurn *float64            `json:"projected_burn"`
 	PoolEmptyAt   *int64              `json:"pool_empty_at"`
@@ -821,6 +855,8 @@ type poolAccountView struct {
 	Label     string  `json:"label"`
 	Remaining float64 `json:"remaining"`
 	ResetAt   *int64  `json:"reset_at"`
+	ReadAt    int64   `json:"read_at"`
+	Stale     bool    `json:"stale"`
 }
 
 type poolBurnView struct {
@@ -881,8 +917,10 @@ func quotaPools(query poolsQuery) (poolsView, error) {
 	readFrom = readFrom.Add(-req.lookback - req.step)
 	samples, saved := active.quotaSnapshot(readFrom.UnixMilli())
 	entries, errList := host.AuthList()
-	report := buildQuotaReport(now, samples, saved, entries, errList == nil)
-	return buildPoolsView(now, from, until, req, report.Accounts), nil
+	report := buildQuotaReport(now, samples, active.lastReadings(), saved, entries, errList == nil)
+	view := buildPoolsView(now, from, until, req, report.Accounts)
+	view.Polling = quotaPolls.status()
+	return view, nil
 }
 
 func buildPoolsView(now, from, until time.Time, req poolsRequest, accounts []quotaAccountView) poolsView {
@@ -900,6 +938,7 @@ func buildPoolsView(now, from, until time.Time, req poolsRequest, accounts []quo
 		lookback:    float64(req.lookback / time.Millisecond),
 		step:        float64(req.step / time.Millisecond),
 		usageFactor: req.usageFactor,
+		staleAfter:  float64(max(minStaleAge, 3*currentSettings().QuotaPollInterval) / time.Millisecond),
 	}
 	view := poolsView{
 		GeneratedAt: now.UTC(),
@@ -912,7 +951,7 @@ func buildPoolsView(now, from, until time.Time, req poolsRequest, accounts []quo
 		StepMinutes: req.step.Minutes(),
 		Providers:   []poolView{},
 	}
-	for _, provider := range poolProviders {
+	for _, provider := range orderedPoolProviders(accounts) {
 		var members []quotaAccountView
 		for _, account := range accounts {
 			if account.Provider == provider.key {
@@ -945,6 +984,11 @@ func fillPoolView(item *poolView, built pool, series string) {
 		if member.resetAt != 0 {
 			account.ResetAt = instant(member.resetAt)
 		}
+		account.ReadAt, account.Stale = *instant(member.readAt), member.stale
+		if item.ReadAt == nil || account.ReadAt < *item.ReadAt {
+			item.ReadAt = &account.ReadAt
+		}
+		item.Stale = item.Stale || member.stale
 		item.Accounts = append(item.Accounts, account)
 	}
 	item.Unreported = built.unseen

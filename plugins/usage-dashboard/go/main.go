@@ -66,7 +66,8 @@ func pluginRegistration() rpc.Registration {
 			pluginapi.ConfigField{Name: "retention_days", Type: pluginapi.ConfigFieldTypeInteger, Description: fmt.Sprintf("Days of usage to keep, 1 to %d. Default %d. The page offers the 90-day range only when this is at least 90.", maxRetentionDays, defaultRetentionDays)},
 			pluginapi.ConfigField{Name: "pricing", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Estimate cost from models.dev prices. Default true."},
 			pluginapi.ConfigField{Name: "pricing_url", Type: pluginapi.ConfigFieldTypeString, Description: "models.dev-format price catalog. Default " + defaultPricingURL + "."},
-			pluginapi.ConfigField{Name: "quota_poll_interval", Type: pluginapi.ConfigFieldTypeString, Description: "How often to read quota from the usage endpoints of providers that send none in response headers (Grok, Meta, OpenCode Go), as a duration such as 15m. Default 15m, at least 1m; off records only the quota Claude and Codex send with responses."},
+			pluginapi.ConfigField{Name: "management_url", Type: pluginapi.ConfigFieldTypeString, Description: "CLIProxyAPI's own address, as this plugin reaches it. Default " + defaultManagementURL + "."},
+			pluginapi.ConfigField{Name: "quota_poll_interval", Type: pluginapi.ConfigFieldTypeString, Description: "How often each account's quota is read, as a duration such as 5m. Default 2m, at least 1m; off reads none and leaves the recorded history."},
 			pluginapi.ConfigField{Name: "model_families", Type: pluginapi.ConfigFieldTypeObject, Description: "Extra model family rules: a glob over the model ID (without any provider prefix) mapped to a family name, e.g. {\"my-coder-*\": \"Qwen\"}. Checked before the built-in rules."},
 		),
 		Capabilities: rpc.Capabilities{

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -123,6 +124,9 @@ type store struct {
 	mergedSpills map[string]bool
 	// lastQuota is each account's latest kept quota sample.
 	lastQuota map[string]quotaSample
+	// lastRead is each account's latest reading, kept or not. It is not
+	// written, so after a restart lastQuota stands in for it.
+	lastRead map[string]quotaSample
 }
 
 func newStore(dir string, retentionDays int) *store {
@@ -137,6 +141,7 @@ func newStore(dir string, retentionDays int) *store {
 		dirty:        make(map[string]bool),
 		mergedSpills: make(map[string]bool),
 		lastQuota:    make(map[string]quotaSample),
+		lastRead:     make(map[string]quotaSample),
 	}
 }
 
@@ -171,6 +176,11 @@ func startRuntime(cfg settings) {
 	}
 	prices.configure(cfg.PricingURL, cfg.DataDir)
 	customPrices.configure(cfg.DataDir)
+	managementKey.configure(cfg.DataDir)
+	if cfg.QuotaPollInterval <= 0 {
+		// Nothing else needs the key.
+		managementKey.drop(managementKey.current())
+	}
 	backgroundOnce.Do(func() {
 		background.Go(func(ctx context.Context) {
 			ticker := time.NewTicker(flushInterval)
@@ -225,6 +235,9 @@ func (s *store) add(event usageEvent) {
 func (s *store) addQuota(sample quotaSample) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if last, ok := s.lastRead[sample.Account]; !ok || sample.At > last.At {
+		s.lastRead[sample.Account] = sample
+	}
 	if prev, ok := s.lastQuota[sample.Account]; ok && !quotaSampleDue(&prev, sample) {
 		return
 	}
@@ -233,6 +246,19 @@ func (s *store) addQuota(sample quotaSample) {
 	d := s.dayLocked(date)
 	d.quota = append(d.quota, sample)
 	s.dirty[date] = true
+}
+
+// lastReadings copies each account's latest reading.
+func (s *store) lastReadings() map[string]quotaSample {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	readings := maps.Clone(s.lastQuota)
+	for account, reading := range s.lastRead {
+		if reading.At >= readings[account].At {
+			readings[account] = reading
+		}
+	}
+	return readings
 }
 
 // dayLocked returns the day of date, creating it if it holds nothing yet.

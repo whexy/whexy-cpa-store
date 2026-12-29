@@ -5,79 +5,478 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
-	"github.com/whexy/whexy-cpa-store/pluginkit/host"
 	"github.com/whexy/whexy-cpa-store/pluginkit/host/hosttest"
+	"github.com/whexy/whexy-cpa-store/pluginkit/manage"
 )
 
-// quotaHost answers the host callbacks the poller makes: auth files by
-// index and upstream responses by URL.
-type quotaHost struct {
-	*hosttest.Fake
-	files   map[string]string
-	answers map[string]pluginapi.HTTPResponse
-}
+const testManagementKey = "management-secret"
 
-// httpCall is what the tests check of one host.http.do call.
-type httpCall struct {
-	OperationID string      `json:"operation_id"`
-	Method      string      `json:"method"`
-	URL         string      `json:"url"`
-	Headers     http.Header `json:"headers"`
-	Body        []byte      `json:"body"`
-}
-
-func installQuotaHost(t *testing.T) *quotaHost {
+func installStore(t *testing.T) *store {
 	t.Helper()
-	h := &quotaHost{Fake: hosttest.Install(t), files: map[string]string{}, answers: map[string]pluginapi.HTTPResponse{}}
-	h.Handle(pluginabi.MethodHostAuthGet, func(payload json.RawMessage) (any, error) {
-		var req pluginapi.HostAuthGetRequest
-		if errUnmarshal := json.Unmarshal(payload, &req); errUnmarshal != nil {
-			return nil, errUnmarshal
-		}
-		file, ok := h.files[req.AuthIndex]
-		if !ok {
-			return nil, &host.CallError{Code: "not_found", Message: "no auth " + req.AuthIndex}
-		}
-		return pluginapi.HostAuthGetResponse{AuthIndex: req.AuthIndex, JSON: json.RawMessage(file)}, nil
+	active := newStore(t.TempDir(), 30)
+	previous := current.Load()
+	current.Store(active)
+	t.Cleanup(func() {
+		current.Store(previous)
+		active.close()
 	})
-	h.Handle(pluginabi.MethodHostHTTPDo, func(payload json.RawMessage) (any, error) {
-		var req httpCall
-		if errUnmarshal := json.Unmarshal(payload, &req); errUnmarshal != nil {
-			return nil, errUnmarshal
-		}
-		answer, ok := h.answers[req.URL]
-		if !ok {
-			return nil, errors.New("connection refused")
-		}
-		return answer, nil
-	})
-	return h
+	return active
 }
 
-func (h *quotaHost) answer(url string, status int, body string) {
-	h.answers[url] = pluginapi.HTTPResponse{StatusCode: status, Headers: http.Header{"Content-Type": {"application/json"}}, Body: []byte(body)}
+// fakeCPA is CLIProxyAPI as the poller sees it: the management API, and the
+// host callbacks for accounts.
+type fakeCPA struct {
+	host *hosttest.Fake
+	cfg  settings
+	now  time.Time
+
+	mu          sync.Mutex
+	key         string
+	credentials []cpaCredential
+	// answers are the providers', by URL; pluginQuota the plugins', by auth
+	// index.
+	answers     map[string]usageAnswer
+	pluginQuota map[string]string
+	listings    int
+	calls       []usageRequest
 }
 
-func (h *quotaHost) requestsTo(t *testing.T, url string) []httpCall {
+func installCPA(t *testing.T) (*fakeCPA, *store, *quotaPoller) {
 	t.Helper()
-	var out []httpCall
-	for _, payload := range h.Calls(pluginabi.MethodHostHTTPDo) {
-		var req httpCall
-		if errUnmarshal := json.Unmarshal(payload, &req); errUnmarshal != nil {
-			t.Fatal(errUnmarshal)
+	f := &fakeCPA{
+		host: hosttest.Install(t), key: testManagementKey, now: time.Date(2026, 12, 29, 0, 41, 0, 0, time.UTC),
+		answers: map[string]usageAnswer{}, pluginQuota: map[string]string{},
+	}
+	f.host.HandleAuths()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v8/management/credentials", func(w http.ResponseWriter, _ *http.Request) {
+		f.listings++
+		_ = json.NewEncoder(w).Encode(map[string]any{"files": f.credentials})
+	})
+	mux.HandleFunc("POST /v8/management/requests/api-call", func(w http.ResponseWriter, r *http.Request) {
+		var req usageRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		f.calls = append(f.calls, req)
+		answer, ok := f.answers[req.URL]
+		if !ok {
+			w.WriteHeader(http.StatusBadGateway)
+			return
 		}
-		if req.URL == url {
-			out = append(out, req)
+		_ = json.NewEncoder(w).Encode(answer)
+	})
+	mux.HandleFunc("GET /v8/management/plugins/{id}/quota", func(w http.ResponseWriter, r *http.Request) {
+		body, ok := f.pluginQuota[r.PathValue("id")+"/"+r.URL.Query().Get("auth_index")]
+		if !ok {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer "+f.key {
+			f.listings++
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	useKey(t, testManagementKey)
+	f.cfg = settings{QuotaPollInterval: 2 * time.Minute, ManagementURL: server.URL}
+	currentConfig.Store(&f.cfg)
+	t.Cleanup(func() { currentConfig.Store(nil) })
+	return f, installStore(t), &quotaPoller{now: func() time.Time { return f.now }, wake: make(chan struct{}, 1)}
+}
+
+// useKey makes key the only one saved, in a directory of its own.
+func useKey(t *testing.T, key string) string {
+	t.Helper()
+	dir := t.TempDir()
+	managementKey.configure(dir)
+	t.Cleanup(func() { managementKey = savedKey{} })
+	if key != "" {
+		managementKey.save(key)
+	}
+	return filepath.Join(dir, keyFileName)
+}
+
+func (f *fakeCPA) answer(url string, status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers[url] = usageAnswer{StatusCode: status, Body: body}
+}
+
+func (f *fakeCPA) callsTo(url string) []usageRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(f.calls), func(req usageRequest) bool { return req.URL != url })
+}
+
+func codexUsage(usedPercent string, reset time.Time) string {
+	resetAt, _ := json.Marshal(reset.Unix())
+	return `{"email":"private@example.com","rate_limit":{"primary_window":{"used_percent":` + usedPercent +
+		`,"limit_window_seconds":604800,"reset_at":` + string(resetAt) + `},"secondary_window":null}}`
+}
+
+// A header reading of 100 from just after a reset stood for as long as the
+// subscription was used only outside CLIProxyAPI.
+func TestPollReplacesAnOldReading(t *testing.T) {
+	fake, active, poller := installCPA(t)
+	reset := time.Unix(1799105254, 0)
+	active.addQuota(quotaSample{At: fake.now.Add(-41 * time.Minute).UnixMilli(), Account: "a1", Provider: "codex", Windows: []quotaWindow{
+		{ID: "7d", Remaining: 100, ResetAt: reset.UnixMilli(), PeriodMinutes: 10080},
+	}})
+	fake.credentials = []cpaCredential{{AuthIndex: "a1", Provider: "codex"}}
+	fake.answer(codexUsageURL, 200, codexUsage("8", reset))
+
+	poller.pollIfDue(context.Background())
+
+	samples, _ := active.quotaSnapshot(0)
+	report := buildQuotaReport(fake.now, samples, active.lastReadings(), nil, nil, false)
+	req, _ := parsePoolsQuery(poolsQuery{Series: poolSeriesNone})
+	pool := buildPoolsView(fake.now, fake.now, fake.now.Add(time.Hour), req, report.Accounts).Providers[0]
+	if pool.Remaining != 92 || pool.Stale || *pool.ReadAt != fake.now.UnixMilli() || *pool.Accounts[0].ResetAt != reset.UnixMilli() {
+		t.Fatalf("pool = %+v, want the provider's 92", pool)
+	}
+	if calls := fake.callsTo(codexUsageURL); len(calls) != 1 || calls[0].AuthIndex != "a1" || calls[0].Header["Authorization"] != "Bearer $TOKEN$" {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+func TestPollReadsEveryProvider(t *testing.T) {
+	fake, active, poller := installCPA(t)
+	fake.credentials = []cpaCredential{
+		{AuthIndex: "claude", Provider: "claude"},
+		{AuthIndex: "codex", Provider: "codex"},
+		{AuthIndex: "xai", Provider: "xai"},
+		{AuthIndex: "meta", Provider: "meta"},
+		{AuthIndex: "kimi", Provider: "kimi"},
+		{AuthIndex: "agy", Provider: "antigravity"},
+		{AuthIndex: "go", Provider: "opencode-go", QuotaPluginID: "opencode-go"},
+		{AuthIndex: "zed", Provider: "zed", QuotaPluginID: "zed"},
+		{AuthIndex: "gemini", Provider: "gemini"},
+		{AuthIndex: "off", Provider: "codex", Disabled: true},
+		{AuthIndex: "relay", Provider: "codex"},
+	}
+	fake.host.HandleAuths(
+		pluginapi.HostAuthFileEntry{AuthIndex: "xai", BaseURL: "https://api.x.ai/v1"},
+		pluginapi.HostAuthFileEntry{AuthIndex: "relay", BaseURL: "https://chatgpt.com.relay.example"},
+	)
+	fake.host.Handle(pluginabi.MethodHostAuthGet, func(json.RawMessage) (any, error) {
+		return pluginapi.HostAuthGetResponse{JSON: json.RawMessage(`{"dca_token":"dca:device-token"}`)}, nil
+	})
+	reset := fake.now.Add(48 * time.Hour)
+	fake.answer(claudeUsageURL, 200, `{"seven_day":{"utilization":13,"resets_at":"2027-01-02T06:00:00Z"}}`)
+	fake.answer(codexUsageURL, 200, codexUsage("8", reset))
+	fake.answer(xaiBillingWeeklyURL, 200, xaiWeeklyBody)
+	fake.answer(xaiBillingMonthlyURL, 200, xaiMonthlyBody)
+	fake.answer(metaQuotaURL, 200, metaUsageBody)
+	fake.answer(kimiUsageURL, 200, `{"usage":{"used":"30","limit":"100","resetTime":"2027-01-02T06:00:00Z"}}`)
+	fake.answer(antigravityUsageURL, 200, `{"groups":[{"buckets":[{"bucketId":"gemini-weekly","remainingFraction":0.6}]}]}`)
+	fake.pluginQuota["opencode-go/go"] = `{"groups":[{"displayName":"private@example.com","buckets":[{"window":"5h","remainingFraction":0.9},{"window":"monthly","remainingFraction":0.5}]}]}`
+	fake.pluginQuota["zed/zed"] = `{"groups":[{"buckets":[{"window":"monthly","remainingFraction":0.25}]}]}`
+
+	poller.pollIfDue(context.Background())
+
+	if problem := poller.status().Error; problem != "" {
+		t.Fatalf("problem = %q", problem)
+	}
+	got := map[string]float64{}
+	samples, _ := active.quotaSnapshot(0)
+	for _, sample := range samples {
+		last := sample.Windows[len(sample.Windows)-1]
+		got[sample.Account+" "+last.ID] = last.Remaining
+		raw, _ := json.Marshal(sample)
+		for _, private := range []string{"device-token", "sk-must-never-be-stored", "private@", testManagementKey} {
+			if strings.Contains(string(raw), private) {
+				t.Errorf("sample %s holds %q", raw, private)
+			}
 		}
 	}
-	return out
+	want := map[string]float64{
+		"claude 7d": 87, "codex 7d": 92, "xai 30d": 75, "meta 7d": 75, "kimi 7d": 70, "agy 7d": 60, "go 30d": 50, "zed 30d": 25,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("readings = %v, want %v", got, want)
+	}
+	if calls := fake.callsTo(metaQuotaURL); len(calls) != 1 || calls[0].Header["Authorization"] != "Bearer dca:device-token" {
+		t.Error("Meta's endpoint must get the device token")
+	}
+}
+
+func TestPollKeepsToItsInterval(t *testing.T) {
+	fake, _, poller := installCPA(t)
+	fake.credentials = []cpaCredential{{AuthIndex: "a1", Provider: "codex"}}
+	reset := fake.now.Add(5 * time.Minute)
+	fake.answer(codexUsageURL, 200, codexUsage("90", reset))
+	expect := func(step string, after time.Duration, want int) {
+		t.Helper()
+		fake.now = fake.now.Add(after)
+		before := len(fake.callsTo(codexUsageURL))
+		poller.pollIfDue(context.Background())
+		if got := len(fake.callsTo(codexUsageURL)) - before; got != want {
+			t.Fatalf("%s: %d calls, want %d", step, got, want)
+		}
+	}
+	expect("first", 0, 1)
+	expect("within the interval", time.Minute, 0)
+	expect("an early tick", 59*time.Second, 1)
+	expect("next round", 2*time.Minute, 1)
+	// Seconds after the reset, though the next round is not due.
+	expect("reset", time.Minute+5*time.Second, 1)
+	expect("reset already followed", 10*time.Second, 0)
+
+	fake.cfg.QuotaPollInterval = 0
+	expect("off", time.Hour, 0)
+	if status := poller.status(); status.Enabled {
+		t.Fatalf("status when off = %+v", status)
+	}
+}
+
+func TestPollRetriesAFailedRoundAtTheNextTick(t *testing.T) {
+	fake, active, poller := installCPA(t)
+	fake.credentials = []cpaCredential{{AuthIndex: "a1", Provider: "codex"}}
+	fake.answer(codexUsageURL, 200, codexUsage("8", fake.now.Add(time.Hour)))
+	listening := fake.cfg.ManagementURL
+	fake.cfg.ManagementURL = "http://127.0.0.1:1"
+	poller.pollIfDue(context.Background())
+	if problem := poller.status().Error; !strings.Contains(problem, "check management_url") {
+		t.Fatalf("problem = %q", problem)
+	}
+	fake.cfg.ManagementURL = listening
+	fake.now = fake.now.Add(quotaPollCheckTick)
+	poller.pollIfDue(context.Background())
+	if len(active.lastReadings()) != 1 || poller.status().Error != "" {
+		t.Fatalf("readings = %+v, status = %+v", active.lastReadings(), poller.status())
+	}
+}
+
+func TestPollRestsAfterRefusal(t *testing.T) {
+	fake, _, poller := installCPA(t)
+	fake.credentials = []cpaCredential{{AuthIndex: "a1", Provider: "codex", ModTime: time.Unix(1000, 0)}}
+	expect := func(step string, after time.Duration, want int) {
+		t.Helper()
+		fake.now = fake.now.Add(after)
+		before := len(fake.callsTo(codexUsageURL))
+		poller.poll(context.Background(), fake.cfg, nil)
+		if got := len(fake.callsTo(codexUsageURL)) - before; got != want {
+			t.Fatalf("%s: %d calls, want %d", step, got, want)
+		}
+	}
+	fake.answer(codexUsageURL, 429, "")
+	expect("first 429", 0, 1)
+	expect("resting", time.Minute, 0)
+	expect("second 429", time.Minute, 1)
+	expect("doubled rest", 3*time.Minute, 0)
+	fake.answers[codexUsageURL] = usageAnswer{StatusCode: 429, Header: http.Header{"Retry-After": {"7200"}}}
+	expect("429 with Retry-After", time.Minute, 1)
+	expect("resting as asked", 119*time.Minute, 0)
+
+	fake.answer(codexUsageURL, 401, "")
+	expect("401", time.Minute, 1)
+	expect("same credential", 24*time.Hour, 0)
+	fake.credentials[0].ModTime = time.Unix(2000, 0)
+	fake.answer(codexUsageURL, 200, codexUsage("8", fake.now.Add(time.Hour)))
+	expect("new credential", 0, 1)
+	expect("answered", time.Minute, 1)
+}
+
+func TestPollKeepsTheKeyUntilItIsRefused(t *testing.T) {
+	fake, _, poller := installCPA(t)
+	path := useKey(t, "")
+	poll := func() string {
+		t.Helper()
+		poller.poll(context.Background(), fake.cfg, nil)
+		problem := poller.status().Error
+		if strings.Contains(problem, testManagementKey) || strings.Contains(problem, "next-secret") {
+			t.Fatal("the problem quotes the key")
+		}
+		return problem
+	}
+	if problem := poll(); !strings.Contains(problem, "no management key") {
+		t.Fatalf("without a key: %q", problem)
+	}
+	poller.offerKey(testManagementKey)
+	if problem := poller.status().Error; problem != "" {
+		t.Fatalf("with a key just entered: %q", problem)
+	}
+	if problem := poll(); problem != "" {
+		t.Fatalf("with a valid key: %q", problem)
+	}
+	info, errStat := os.Stat(path)
+	if errStat != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved key: %v, %v", info, errStat)
+	}
+	var restarted savedKey
+	restarted.configure(filepath.Dir(path))
+	if restarted.current() != testManagementKey {
+		t.Fatal("the key did not survive a restart")
+	}
+
+	fake.key = "next-secret"
+	before := fake.listings
+	// A refused key is not sent again, even when a client still offers it:
+	// five of those block the address.
+	for range 6 {
+		if problem := poll(); !strings.Contains(problem, "refused") {
+			t.Fatalf("with a refused key: %q", problem)
+		}
+		poller.offerKey(testManagementKey)
+	}
+	if sent := fake.listings - before; sent != 1 {
+		t.Fatalf("the refused key was sent %d times", sent)
+	}
+	if _, errStat := os.Stat(path); !errors.Is(errStat, os.ErrNotExist) {
+		t.Fatalf("the refused key is still saved: %v", errStat)
+	}
+	poller.offerKey("next-secret")
+	if problem := poll(); problem != "" {
+		t.Fatalf("with a new key: %q", problem)
+	}
+}
+
+func TestPollKeepsTheKeyWhenTheAddressIsBlocked(t *testing.T) {
+	fake, _, poller := installCPA(t)
+	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(blocked.Close)
+	cfg := fake.cfg
+	cfg.ManagementURL = blocked.URL
+	poller.poll(context.Background(), cfg, nil)
+	if managementKey.current() != testManagementKey {
+		t.Fatal("a blocked address dropped the key")
+	}
+	fake.now = fake.now.Add(keyRefusalWait)
+	poller.poll(context.Background(), fake.cfg, nil)
+	if problem := poller.status().Error; problem != "" {
+		t.Fatalf("once the block ended: %q", problem)
+	}
+}
+
+func TestOfferKeyWithQuotaOff(t *testing.T) {
+	fake, _, poller := installCPA(t)
+	useKey(t, "")
+	fake.cfg.QuotaPollInterval = 0
+	poller.offerKey(testManagementKey)
+	if managementKey.current() != "" {
+		t.Fatal("a key nothing needs was saved")
+	}
+}
+
+func TestRoutesSaveTheRequestsKey(t *testing.T) {
+	installCPA(t)
+	for name, headers := range map[string]http.Header{
+		"bearer": {"Authorization": {"Bearer " + testManagementKey}},
+		"scheme": {"Authorization": {"bearer " + testManagementKey}},
+		"bare":   {"Authorization": {testManagementKey}},
+		"header": {"X-Management-Key": {testManagementKey}},
+	} {
+		useKey(t, "")
+		req := manage.Request{ManagementRequest: pluginapi.ManagementRequest{Method: http.MethodGet, Path: poolsPath, Headers: headers}}
+		response := router.Serve(req)
+		if managementKey.current() != testManagementKey {
+			t.Errorf("%s: the key was not saved", name)
+		}
+		if strings.Contains(string(response.Body), testManagementKey) {
+			t.Errorf("%s: the answer holds the key", name)
+		}
+	}
+	// The page is served to anyone.
+	useKey(t, "")
+	router.Serve(manage.Request{ManagementRequest: pluginapi.ManagementRequest{
+		Method: http.MethodGet, Path: router.PagePath(), Headers: http.Header{"Authorization": {"Bearer unchecked"}},
+	}})
+	if managementKey.current() != "" {
+		t.Fatal("a key CLIProxyAPI never checked was saved")
+	}
+}
+
+func TestClaudeQuotaFromUsage(t *testing.T) {
+	reset := time.Date(2027, 1, 2, 6, 0, 0, 0, time.UTC)
+	got := claudeQuotaFromUsage([]byte(`{
+	  "limits": [
+	    {"kind": "session", "percent": 0, "resets_at": null},
+	    {"kind": "weekly_scoped", "percent": 70, "resets_at": "2027-01-02T06:00:00Z"},
+	    {"kind": "weekly_all", "percent": 13, "resets_at": "2027-01-02T06:00:00Z"}
+	  ],
+	  "seven_day": {"utilization": 50, "resets_at": null}
+	}`))
+	want := []quotaWindow{
+		{ID: "5h", Remaining: 100, PeriodMinutes: 300},
+		{ID: "7d", Remaining: 87, ResetAt: reset.UnixMilli(), PeriodMinutes: 7 * 24 * 60},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("windows = %+v, want %+v", got, want)
+	}
+	if got := claudeQuotaFromUsage([]byte(`{"five_hour":null}`)); len(got) != 0 {
+		t.Fatalf("windows without limits = %+v", got)
+	}
+}
+
+func TestCodexQuotaFromUsage(t *testing.T) {
+	at := time.Unix(1799000000, 0)
+	got := codexQuotaFromUsage([]byte(`{"rate_limit":{
+	  "primary_window": {"used_percent": 20, "limit_window_seconds": 18000, "reset_after_seconds": 60},
+	  "secondary_window": {"used_percent": "8", "limit_window_seconds": 604800, "reset_at": 1799105254}
+	}}`), at)
+	want := []quotaWindow{
+		{ID: "5h", Remaining: 80, ResetAt: 1799000060000, PeriodMinutes: 300},
+		{ID: "7d", Remaining: 92, ResetAt: 1799105254000, PeriodMinutes: 7 * 24 * 60},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("windows = %+v, want %+v", got, want)
+	}
+	if got := codexQuotaFromUsage([]byte(`{"rate_limit":null}`), at); len(got) != 0 {
+		t.Fatalf("windows without a limit = %+v", got)
+	}
+}
+
+func TestKimiQuotaFromUsage(t *testing.T) {
+	got := kimiQuotaFromUsage([]byte(`{
+	  "usage": {"used": "30", "limit": "100", "resetTime": "2027-01-02T06:00:00Z"},
+	  "limits": [
+	    {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"}, "detail": {"limit": "50", "remaining": "40"}},
+	    {"window": {"duration": 1, "timeUnit": "TIME_UNIT_EPOCH"}, "detail": {"limit": "50", "remaining": "1"}}
+	  ]
+	}`))
+	want := []quotaWindow{
+		{ID: "7d", Remaining: 70, ResetAt: time.Date(2027, 1, 2, 6, 0, 0, 0, time.UTC).UnixMilli(), PeriodMinutes: 7 * 24 * 60},
+		{ID: "5h", Remaining: 80, PeriodMinutes: 300},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("windows = %+v, want %+v", got, want)
+	}
+}
+
+func TestAntigravityQuotaFromUsage(t *testing.T) {
+	got := antigravityQuotaFromUsage([]byte(`{"groups": [
+	  {"buckets": [{"bucketId": "3p-weekly", "remainingFraction": 0.1}]},
+	  {"buckets": [
+	    {"bucketId": "gemini-weekly", "remainingFraction": 0.6, "resetTime": "2027-01-02T06:00:00Z"},
+	    {"bucketId": "gemini-5h", "resetTime": "2027-01-02T06:00:00Z"}
+	  ]}
+	]}`))
+	want := []quotaWindow{
+		{ID: "7d", Remaining: 60, ResetAt: time.Date(2027, 1, 2, 6, 0, 0, 0, time.UTC).UnixMilli(), PeriodMinutes: 7 * 24 * 60},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("windows = %+v, want %+v", got, want)
+	}
 }
 
 const metaUsageBody = `{
@@ -139,160 +538,6 @@ func TestXAIQuotaFromBilling(t *testing.T) {
 	}
 }
 
-const openCodeGoUsageBody = `{"usage":{
-  "rolling": {"status": "ok", "percent": 10, "resetsAt": "2026-10-13T04:56:11.000Z"},
-  "weekly": {"status": "ok", "percent": 37.5, "resetsAt": "2026-10-19T00:00:00.000Z"},
-  "monthly": {"status": "ok", "percent": 12, "resetsAt": "2026-11-12T23:27:39.000Z"}
-}}`
-
-func TestOpenCodeGoQuotaFromUsage(t *testing.T) {
-	milli := func(text string) int64 {
-		parsed, errParse := time.Parse(time.RFC3339Nano, text)
-		if errParse != nil {
-			t.Fatal(errParse)
-		}
-		return parsed.UnixMilli()
-	}
-	want := []quotaWindow{
-		{ID: "5h", Remaining: 90, ResetAt: milli("2026-10-13T04:56:11.000Z"), PeriodMinutes: 300},
-		{ID: "7d", Remaining: 62.5, ResetAt: milli("2026-10-19T00:00:00.000Z"), PeriodMinutes: 7 * 24 * 60},
-		{ID: "30d", Remaining: 88, ResetAt: milli("2026-11-12T23:27:39.000Z"), PeriodMinutes: 30 * 24 * 60},
-	}
-	if got := openCodeGoQuotaFromUsage([]byte(openCodeGoUsageBody)); !reflect.DeepEqual(got, want) {
-		t.Fatalf("windows = %+v, want %+v", got, want)
-	}
-}
-
-func TestPollRecordsEveryPolledProvider(t *testing.T) {
-	fake := installQuotaHost(t)
-	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	fake.HandleAuths(
-		pluginapi.HostAuthFileEntry{ID: "meta-a", AuthIndex: "m1", Provider: "meta", Email: "meta@example.com"},
-		pluginapi.HostAuthFileEntry{ID: "xai-a", AuthIndex: "x1", Provider: "xai", Email: "grok@example.com"},
-		pluginapi.HostAuthFileEntry{ID: "keys#key-b", AuthIndex: "g1", Provider: "opencode-go", Label: "second key"},
-		pluginapi.HostAuthFileEntry{ID: "keys#key-b#zen", AuthIndex: "g2", Provider: "opencode-go", Label: "second key · OpenCode Zen"},
-		pluginapi.HostAuthFileEntry{ID: "login-a", AuthIndex: "g3", Provider: "opencode-go", Label: "workspace"},
-		pluginapi.HostAuthFileEntry{ID: "claude-a", AuthIndex: "c1", Provider: "claude", Email: "claude@example.com"},
-		pluginapi.HostAuthFileEntry{ID: "meta-off", AuthIndex: "m2", Provider: "meta", Disabled: true},
-		pluginapi.HostAuthFileEntry{ID: "xai-proxied", AuthIndex: "x2", Provider: "xai"},
-		pluginapi.HostAuthFileEntry{ID: "xai-relay", AuthIndex: "x3", Provider: "xai"},
-		pluginapi.HostAuthFileEntry{ID: "meta-relay", AuthIndex: "m3", Provider: "meta"},
-	)
-	// Logins as CLIProxyAPI writes them, with the provider's own base_url.
-	fake.files["m1"] = `{"type":"meta","dca_token":"dca:meta-token","base_url":"https://api.meta.ai/v1"}`
-	fake.files["x1"] = `{"type":"xai","access_token":"xai-token","sub":"user-9","base_url":"https://api.x.ai/v1"}`
-	fake.files["g1"] = `{"type":"opencode-go","keys":[{"id":"key-a","api_key":"oc_sk_first"},{"id":"key-b","api_key":"oc_sk_second"}]}`
-	fake.files["g3"] = `{"type":"opencode-go","auth_method":"oauth","access_token":"login-token","refresh_token":"refresh","org_id":"org-1"}`
-	fake.files["x2"] = `{"type":"xai","access_token":"proxied-token","proxy_url":"socks5://10.0.0.1:1080"}`
-	fake.files["x3"] = `{"type":"xai","access_token":"relay-token","base_url":"https://x.ai.relay.example/v1"}`
-	fake.files["m3"] = `{"type":"meta","dca_token":"dca:relay-token","base_url":"https://relay.example/meta.ai/v1"}`
-	fake.answer(metaQuotaURL, 200, metaUsageBody)
-	fake.answer(xaiBillingWeeklyURL, 200, xaiWeeklyBody)
-	fake.answer(xaiBillingMonthlyURL, 200, xaiMonthlyBody)
-	fake.answer(openCodeGoUsageURL, 200, openCodeGoUsageBody)
-
-	active := newStore(t.TempDir(), 30)
-	active.now = fixedClock(now)
-	active.tick()
-	previous := current.Load()
-	current.Store(active)
-	t.Cleanup(func() {
-		current.Store(previous)
-		active.close()
-	})
-
-	poller := &quotaPoller{now: fixedClock(now)}
-	poller.poll(context.Background())
-
-	samples, _ := active.quotaSnapshot(0)
-	got := make(map[string]quotaSample)
-	for _, sample := range samples {
-		got[sample.Account] = sample
-	}
-	if len(got) != 4 {
-		t.Fatalf("samples = %+v, want meta, xai and two OpenCode Go accounts", samples)
-	}
-	if sample := got["m1"]; sample.Provider != "meta" || len(sample.Windows) != 2 || sample.At != now.UnixMilli() {
-		t.Errorf("meta sample = %+v", sample)
-	}
-	if sample := got["x1"]; sample.Provider != "xai" || len(sample.Windows) != 2 {
-		t.Errorf("xai sample = %+v", sample)
-	}
-	if sample := got["g1"]; sample.Provider != "opencode-go" || len(sample.Windows) != 3 {
-		t.Errorf("opencode-go key sample = %+v", sample)
-	}
-	if sample := got["g3"]; sample.Provider != "opencode-go" || len(sample.Windows) != 3 {
-		t.Errorf("opencode-go login sample = %+v", sample)
-	}
-
-	metaReqs := fake.requestsTo(t, metaQuotaURL)
-	if len(metaReqs) != 1 || metaReqs[0].Method != http.MethodPost ||
-		metaReqs[0].Headers.Get("Authorization") != "Bearer dca:meta-token" ||
-		metaReqs[0].Headers.Get("X-Api-Version") != "1.0.0" || string(metaReqs[0].Body) != "{}" {
-		t.Errorf("meta requests = %+v", metaReqs)
-	}
-	weeklyReqs := fake.requestsTo(t, xaiBillingWeeklyURL)
-	if len(weeklyReqs) != 1 || weeklyReqs[0].Headers.Get("Authorization") != "Bearer xai-token" ||
-		weeklyReqs[0].Headers.Get("X-Userid") != "user-9" || weeklyReqs[0].Headers.Get("X-Xai-Token-Auth") != "xai-grok-cli" {
-		t.Errorf("xai weekly requests = %+v", weeklyReqs)
-	}
-	goReqs := fake.requestsTo(t, openCodeGoUsageURL)
-	var bearers []string
-	for _, req := range goReqs {
-		bearers = append(bearers, req.Headers.Get("Authorization"))
-		if req.OperationID == "" {
-			t.Error("poll request carries no operation, so it cannot be cancelled")
-		}
-	}
-	// The key the auth names (key-b), then the login's token. The Zen auth
-	// of the same key is not polled.
-	if !reflect.DeepEqual(bearers, []string{"Bearer oc_sk_second", "Bearer login-token"}) {
-		t.Errorf("opencode-go bearers = %v", bearers)
-	}
-	// Nothing read from an auth file or a usage endpoint is stored.
-	for _, sample := range samples {
-		raw, _ := json.Marshal(sample)
-		for _, secret := range []string{"dca:meta-token", "xai-token", "oc_sk_second", "login-token", "sk-must-never-be-stored"} {
-			if strings.Contains(string(raw), secret) {
-				t.Errorf("sample %s holds %q", raw, secret)
-			}
-		}
-	}
-}
-
-func TestPollIfDueHonoursIntervalAndOff(t *testing.T) {
-	fake := installQuotaHost(t)
-	fake.HandleAuths(pluginapi.HostAuthFileEntry{ID: "meta-a", AuthIndex: "m1", Provider: "meta"})
-	fake.files["m1"] = `{"type":"meta","dca_token":"dca:tok"}`
-	fake.answer(metaQuotaURL, 200, metaUsageBody)
-	active := newStore(t.TempDir(), 30)
-	previous := current.Load()
-	current.Store(active)
-	t.Cleanup(func() {
-		current.Store(previous)
-		active.close()
-	})
-	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
-	poller := &quotaPoller{now: fixedClock(now)}
-
-	cfg := settings{QuotaPollInterval: 15 * time.Minute}
-	currentConfig.Store(&cfg)
-	t.Cleanup(func() { currentConfig.Store(nil) })
-	poller.pollIfDue(context.Background())
-	poller.pollIfDue(context.Background())
-	if got := len(fake.requestsTo(t, metaQuotaURL)); got != 1 {
-		t.Fatalf("polls within one interval sent %d requests", got)
-	}
-
-	off := settings{QuotaPollInterval: 0}
-	currentConfig.Store(&off)
-	fresh := &quotaPoller{now: fixedClock(now)}
-	fresh.pollIfDue(context.Background())
-	if got := len(fake.requestsTo(t, metaQuotaURL)); got != 1 {
-		t.Fatalf("polling off sent %d more requests", got-1)
-	}
-}
-
 func TestParseQuotaPollIntervalSetting(t *testing.T) {
 	cfg, errParse := parseSettings(lifecycle("quota_poll_interval: off\n"))
 	if errParse != nil || cfg.QuotaPollInterval != 0 {
@@ -308,6 +553,20 @@ func TestParseQuotaPollIntervalSetting(t *testing.T) {
 	}
 	if _, errParse := parseSettings(lifecycle("quota_poll_interval: soon\n")); errParse == nil {
 		t.Fatal("an unreadable interval must be rejected")
+	}
+}
+
+func TestParseManagementSettings(t *testing.T) {
+	cfg, errParse := parseSettings(nil)
+	if errParse != nil || cfg.ManagementURL != defaultManagementURL {
+		t.Fatalf("default: cfg = %+v, err = %v", cfg, errParse)
+	}
+	cfg, errParse = parseSettings(lifecycle("management_url: https://cpa.example/\n"))
+	if errParse != nil || cfg.ManagementURL != "https://cpa.example" {
+		t.Fatalf("set: cfg = %+v, err = %v", cfg, errParse)
+	}
+	if _, errParse := parseSettings(lifecycle("management_url: cpa\n")); errParse == nil {
+		t.Fatal("a relative management_url must be rejected")
 	}
 }
 

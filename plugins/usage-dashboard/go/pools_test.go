@@ -92,30 +92,66 @@ func TestProjectionStartsAnUnstartedWindowWithItsFirstUse(t *testing.T) {
 	}
 }
 
-func TestProjectionRestoresAReadingFromBeforeItsReset(t *testing.T) {
-	run := projectPool([]poolMember{{remaining: 5, resetAt: nowMs - msHour, period: msWeek}}, 0, nowMs, nowMs+msHour, 10*msMinute)
-	if run.pool[0] != 100 {
-		t.Fatalf("pool = %v", run.pool[0])
-	}
-}
-
-func TestReadingHoldsUntilTheNextOrItsReset(t *testing.T) {
+func TestReadingHoldsUntilTheNext(t *testing.T) {
 	track := poolTrack([]quotaSampleView{
-		poolSample(nowMs+2*msHour, 60, nowMs+3*msHour),
+		poolSample(nowMs+5*msHour, 60, nowMs+7*msHour),
 		poolSample(nowMs, 70, nowMs+3*msHour),
 	}, "7d")
-	if len(track) != 2 || track[0].at != nowMs || track[1].at != nowMs+2*msHour {
+	if len(track) != 2 || track[0].at != nowMs || track[1].at != nowMs+5*msHour {
 		t.Fatalf("track = %+v", track)
 	}
 	if _, ok := trackValueAt(track, nowMs-1); ok {
 		t.Fatal("a value before the first reading")
 	}
+	// The first window's reset is borne out by the next reading. Nothing yet
+	// says what the second one's restored.
 	for _, c := range []struct{ at, want float64 }{
-		{nowMs + msHour, 70}, {nowMs + 2*msHour, 60}, {nowMs + 3*msHour, 100},
+		{nowMs + msHour, 70}, {nowMs + 3*msHour, 100}, {nowMs + 5*msHour, 60}, {nowMs + 8*msHour, 60},
 	} {
 		if got, _ := trackValueAt(track, c.at); got != c.want {
 			t.Fatalf("at %vh = %v, want %v", hours(c.at), got, c.want)
 		}
+	}
+}
+
+func TestPoolTellsHowOldItsReadingsAre(t *testing.T) {
+	resetAt := nowMs + 50*msHour
+	account := func(label string, at, reset, readAt float64) quotaAccountView {
+		return quotaAccountView{Provider: "codex", Label: label, ReadAt: int64(readAt), Samples: []quotaSampleView{poolSample(at, 40, reset)}}
+	}
+	req, _ := parsePoolsQuery(poolsQuery{Series: poolSeriesNone})
+	pools := func(accounts ...quotaAccountView) poolView {
+		return buildPoolsView(poolNow, poolNow, poolNow.Add(time.Hour), req, accounts).Providers[0]
+	}
+
+	// Unchanged for an hour, but read a minute ago.
+	fresh := pools(account("a", nowMs-msHour, resetAt, nowMs-msMinute))
+	if fresh.Stale || *fresh.ReadAt != int64(nowMs-msMinute) || fresh.Accounts[0].Stale {
+		t.Fatalf("fresh = %+v", fresh)
+	}
+	// One account's polls fail: the pool is as old as that reading.
+	mixed := pools(account("a", nowMs-msHour, resetAt, nowMs-msMinute), account("b", nowMs-msHour, resetAt, nowMs-msHour))
+	if !mixed.Stale || *mixed.ReadAt != int64(nowMs-msHour) || mixed.Accounts[0].Stale || !mixed.Accounts[1].Stale || mixed.Remaining != 80 {
+		t.Fatalf("mixed = %+v", mixed)
+	}
+	// Reset since it was read: the figure is old, not 100, and the next
+	// reset is unknown.
+	reset := pools(account("a", nowMs-2*msMinute, nowMs-msMinute, nowMs-2*msMinute))
+	if !reset.Stale || reset.Remaining != 40 || reset.Accounts[0].ResetAt != nil {
+		t.Fatalf("reset = %+v", reset)
+	}
+}
+
+func TestAWaveringFigureIsNoReset(t *testing.T) {
+	reset := nowMs + msWeek
+	track := poolTrack([]quotaSampleView{
+		poolSample(nowMs, 40, reset),
+		poolSample(nowMs+20*msMinute, 41, reset),
+		poolSample(nowMs+40*msMinute, 40, reset),
+	}, "7d")
+	used, _ := usageBuckets(track, nowMs, msHour, 1, nowMs+msHour)
+	if used[0] != 1 {
+		t.Fatalf("used = %v, want the point back, not the window's whole use", used)
 	}
 }
 
