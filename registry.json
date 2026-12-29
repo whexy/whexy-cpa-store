@@ -101,16 +101,16 @@
         "executor",
         "quota"
       ],
-      "version": "0.10.0",
+      "version": "0.10.1",
       "install": {
         "type": "direct",
         "artifacts": [
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/opencode-go-v0.10.0/opencode-go-v0.10.0-linux-amd64.zip",
-            "sha256": "8499206c5dde5e6b3efce9b4e4255fdace394c69a5686464723810cafb290853",
-            "size": 11513853
+            "url": "https://github.com/whexy/whexy-cpa-store/releases/download/opencode-go-v0.10.1/opencode-go-v0.10.1-linux-amd64.zip",
+            "sha256": "4ceb5c2636781bf71cbfb2bd30646552ad6ed016418f4de2ebeedb714f2c5af0",
+            "size": 11516896
           }
         ]
       }
